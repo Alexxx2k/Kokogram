@@ -1,3 +1,4 @@
+from chats.app.adapters.http_users_client import HttpUsersClient
 from chats.app.adapters.in_memory_repositories import (
     ConstraintViolationError,
     InMemoryChatRepository,
@@ -5,11 +6,18 @@ from chats.app.adapters.in_memory_repositories import (
 )
 from chats.app.adapters.in_memory_users_client import InMemoryUsersClient
 from chats.app.adapters.recording_event_publisher import RecordingEventPublisher
+from chats.app.adapters.sqlalchemy_repositories import (
+    SqlAlchemyChatRepository,
+    SqlAlchemyMemberRepository,
+)
 
 __all__ = [
     "ConstraintViolationError",
+    "HttpUsersClient",
     "InMemoryChatRepository",
     "InMemoryMemberRepository",
     "InMemoryUsersClient",
     "RecordingEventPublisher",
+    "SqlAlchemyChatRepository",
+    "SqlAlchemyMemberRepository",
 ]
