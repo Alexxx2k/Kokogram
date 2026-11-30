@@ -1,8 +1,10 @@
+import asyncio
+from dataclasses import dataclass, field
 from typing import Annotated
 from uuid import UUID
 
 import httpx
-from fastapi import Depends, Header
+from fastapi import Depends, FastAPI, Header, Request
 from kokogram_shared.clock import Clock, SystemClock
 from kokogram_shared.errors import AppError, ErrorCode
 from kokogram_shared.ids import IdGenerator, UuidGenerator
@@ -20,6 +22,7 @@ from chats.app.adapters.in_memory_repositories import (
     InMemoryMemberRepository,
 )
 from chats.app.adapters.in_memory_users_client import InMemoryUsersClient
+from chats.app.adapters.noop_event_publisher import NoopEventPublisher
 from chats.app.adapters.recording_event_publisher import RecordingEventPublisher
 from chats.app.adapters.sqlalchemy_repositories import (
     SqlAlchemyChatRepository,
@@ -35,17 +38,48 @@ from chats.app.services.chat_service import ChatService
 
 _clock = SystemClock()
 _id_generator = UuidGenerator()
-_in_memory_member_repo = InMemoryMemberRepository()
-_in_memory_chat_repo = InMemoryChatRepository(_in_memory_member_repo)
-_in_memory_users_client = InMemoryUsersClient()
-_recording_event_publisher = RecordingEventPublisher()
-
-_db_engine: AsyncEngine | None = None
-_session_factory: async_sessionmaker[AsyncSession] | None = None
-_http_client: httpx.AsyncClient | None = None
 
 
-def get_chats_config() -> ChatsConfig:
+@dataclass
+class _AppResources:
+    in_memory_member_repo: InMemoryMemberRepository = field(
+        default_factory=InMemoryMemberRepository
+    )
+    in_memory_chat_repo: InMemoryChatRepository = field(init=False)
+    in_memory_users_client: InMemoryUsersClient = field(default_factory=InMemoryUsersClient)
+    recording_event_publisher: RecordingEventPublisher = field(
+        default_factory=RecordingEventPublisher
+    )
+    noop_event_publisher: NoopEventPublisher = field(default_factory=NoopEventPublisher)
+    engines: dict[
+        tuple[int, str],
+        tuple[asyncio.AbstractEventLoop, AsyncEngine, async_sessionmaker[AsyncSession]],
+    ] = field(default_factory=dict)
+    http_clients: dict[int, tuple[asyncio.AbstractEventLoop, httpx.AsyncClient]] = field(
+        default_factory=dict
+    )
+
+    def __post_init__(self) -> None:
+        self.in_memory_chat_repo = InMemoryChatRepository(self.in_memory_member_repo)
+
+
+def init_app_state(application: FastAPI, config: ChatsConfig | None = None) -> None:
+    application.state.explicit_config = config
+    application.state.chats_resources = _AppResources()
+
+
+def get_app_resources(application: FastAPI) -> _AppResources:
+    resources = getattr(application.state, "chats_resources", None)
+    if resources is None:
+        resources = _AppResources()
+        application.state.chats_resources = resources
+    return resources
+
+
+def get_chats_config(request: Request) -> ChatsConfig:
+    explicit_config = getattr(request.app.state, "explicit_config", None)
+    if explicit_config is not None:
+        return explicit_config
     return ChatsConfig.from_env()
 
 
@@ -69,49 +103,78 @@ def get_url_signer(
 
 
 def get_session_factory(
+    request: Request,
     config: Annotated[ChatsConfig, Depends(get_chats_config)],
 ) -> async_sessionmaker[AsyncSession] | None:
-    global _db_engine, _session_factory
     if config.use_in_memory_repos:
         return None
-    if _session_factory is None:
-        _db_engine = create_async_engine(config.database_url, pool_pre_ping=True)
-        _session_factory = async_sessionmaker(
-            _db_engine,
-            class_=AsyncSession,
-            expire_on_commit=False,
-        )
-    return _session_factory
+
+    resources = get_app_resources(request.app)
+    stale_keys = [key for key, (loop, _, _) in resources.engines.items() if loop.is_closed()]
+    for key in stale_keys:
+        resources.engines.pop(key, None)
+
+    loop = asyncio.get_running_loop()
+    key = (id(loop), config.database_url)
+    cached = resources.engines.get(key)
+    if cached is not None:
+        stored_loop, _, factory = cached
+        if stored_loop is loop and not stored_loop.is_closed():
+            return factory
+
+    engine = create_async_engine(config.database_url, pool_pre_ping=True)
+    factory = async_sessionmaker(
+        engine,
+        class_=AsyncSession,
+        expire_on_commit=False,
+    )
+    resources.engines[key] = (loop, engine, factory)
+    return factory
 
 
-async def close_db() -> None:
-    global _db_engine, _session_factory
-    if _db_engine is not None:
-        try:
-            await _db_engine.dispose()
-        finally:
-            _db_engine = None
-            _session_factory = None
+def get_http_client(request: Request) -> httpx.AsyncClient:
+    resources = get_app_resources(request.app)
+    stale_keys = [
+        key
+        for key, (loop, client) in resources.http_clients.items()
+        if loop.is_closed() or client.is_closed
+    ]
+    for key in stale_keys:
+        resources.http_clients.pop(key, None)
+
+    loop = asyncio.get_running_loop()
+    key = id(loop)
+    cached = resources.http_clients.get(key)
+    if cached is not None:
+        stored_loop, client = cached
+        if stored_loop is loop and not stored_loop.is_closed() and not client.is_closed:
+            return client
+
+    client = httpx.AsyncClient(timeout=httpx.Timeout(5.0))
+    resources.http_clients[key] = (loop, client)
+    return client
 
 
-def get_http_client() -> httpx.AsyncClient:
-    global _http_client
-    if _http_client is None or _http_client.is_closed:
-        _http_client = httpx.AsyncClient(timeout=httpx.Timeout(5.0))
-    return _http_client
+async def close_app_resources(application: FastAPI) -> None:
+    resources = getattr(application.state, "chats_resources", None)
+    if resources is None:
+        return
 
+    engines = list(resources.engines.values())
+    resources.engines.clear()
+    for stored_loop, engine, _ in engines:
+        if not stored_loop.is_closed():
+            await engine.dispose()
 
-async def close_http_client() -> None:
-    global _http_client
-    if _http_client is not None:
-        try:
-            if not _http_client.is_closed:
-                await _http_client.aclose()
-        finally:
-            _http_client = None
+    clients = list(resources.http_clients.values())
+    resources.http_clients.clear()
+    for stored_loop, client in clients:
+        if not stored_loop.is_closed() and not client.is_closed:
+            await client.aclose()
 
 
 def get_chat_repository(
+    request: Request,
     config: Annotated[ChatsConfig, Depends(get_chats_config)],
     session_factory: Annotated[
         async_sessionmaker[AsyncSession] | None,
@@ -119,11 +182,12 @@ def get_chat_repository(
     ],
 ) -> ChatRepository:
     if config.use_in_memory_repos or session_factory is None:
-        return _in_memory_chat_repo
+        return get_app_resources(request.app).in_memory_chat_repo
     return SqlAlchemyChatRepository(session_factory)
 
 
 def get_member_repository(
+    request: Request,
     config: Annotated[ChatsConfig, Depends(get_chats_config)],
     session_factory: Annotated[
         async_sessionmaker[AsyncSession] | None,
@@ -131,24 +195,28 @@ def get_member_repository(
     ],
 ) -> MemberRepository:
     if config.use_in_memory_repos or session_factory is None:
-        return _in_memory_member_repo
+        return get_app_resources(request.app).in_memory_member_repo
     return SqlAlchemyMemberRepository(session_factory)
 
 
 def get_users_client(
+    request: Request,
     config: Annotated[ChatsConfig, Depends(get_chats_config)],
     http_client: Annotated[httpx.AsyncClient, Depends(get_http_client)],
 ) -> UsersClient:
     if config.use_mock_users_client:
-        return _in_memory_users_client
+        return get_app_resources(request.app).in_memory_users_client
     return HttpUsersClient(base_url=config.users_service_url, client=http_client)
 
 
 def get_event_publisher(
+    request: Request,
     config: Annotated[ChatsConfig, Depends(get_chats_config)],
 ) -> EventPublisher:
-    _ = config
-    return _recording_event_publisher
+    resources = get_app_resources(request.app)
+    if config.use_recording_event_publisher:
+        return resources.recording_event_publisher
+    return resources.noop_event_publisher
 
 
 def get_chat_service(

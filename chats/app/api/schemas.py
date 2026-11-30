@@ -65,6 +65,10 @@ class InternalPersonalChatRequest(BaseModel):
     user_b: UUID
 
 
+class InternalUpdateLastReadRequest(BaseModel):
+    last_read_at: datetime | None = None
+
+
 class InternalPersonalChatResponse(BaseModel):
     chat_id: UUID
     created: bool

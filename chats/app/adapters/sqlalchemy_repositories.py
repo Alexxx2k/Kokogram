@@ -4,8 +4,16 @@ from datetime import datetime
 from uuid import UUID
 
 from kokogram_shared.errors import AppError, ErrorCode
-from sqlalchemy import delete, select, update
-from sqlalchemy.exc import IntegrityError, InterfaceError, OperationalError, TimeoutError
+from sqlalchemy import case, delete, select, update
+from sqlalchemy.exc import (
+    DisconnectionError,
+    IntegrityError,
+    InterfaceError,
+    OperationalError,
+)
+from sqlalchemy.exc import (
+    TimeoutError as SATimeoutError,
+)
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from chats.app.adapters.sqlalchemy_models import ChatMemberModel, ChatModel
@@ -45,7 +53,7 @@ def _is_user_fk_violation(exc: IntegrityError) -> bool:
 def _translate_db_unavailable() -> Iterator[None]:
     try:
         yield
-    except (OperationalError, InterfaceError, TimeoutError) as exc:
+    except (OperationalError, InterfaceError, SATimeoutError, DisconnectionError, OSError) as exc:
         raise AppError(ErrorCode.SERVICE_UNAVAILABLE) from exc
 
 
@@ -55,27 +63,32 @@ class SqlAlchemyChatRepository:
 
     async def create_group(self, chat: ChatRecord, owner_member: MemberRecord) -> ChatRecord:
         with _translate_db_unavailable():
-            async with self._session_factory() as session:
-                async with session.begin():
-                    chat_row = ChatModel(
-                        id=chat.id,
-                        type=str(chat.type),
-                        title=chat.title,
-                        avatar_key=chat.avatar_key,
-                        direct_key=chat.direct_key,
-                        created_at=chat.created_at,
-                    )
-                    member_row = ChatMemberModel(
-                        chat_id=owner_member.chat_id,
-                        user_id=owner_member.user_id,
-                        role=str(owner_member.role),
-                        joined_at=owner_member.joined_at,
-                        last_read_at=owner_member.last_read_at,
-                    )
-                    session.add(chat_row)
-                    await session.flush()
-                    session.add(member_row)
-                return chat_row.to_domain()
+            try:
+                async with self._session_factory() as session:
+                    async with session.begin():
+                        chat_row = ChatModel(
+                            id=chat.id,
+                            type=str(chat.type),
+                            title=chat.title,
+                            avatar_key=chat.avatar_key,
+                            direct_key=chat.direct_key,
+                            created_at=chat.created_at,
+                        )
+                        member_row = ChatMemberModel(
+                            chat_id=owner_member.chat_id,
+                            user_id=owner_member.user_id,
+                            role=str(owner_member.role),
+                            joined_at=owner_member.joined_at,
+                            last_read_at=owner_member.last_read_at,
+                        )
+                        session.add(chat_row)
+                        await session.flush()
+                        session.add(member_row)
+                    return chat_row.to_domain()
+            except IntegrityError as exc:
+                if _is_user_fk_violation(exc):
+                    raise AppError(ErrorCode.NOT_FOUND) from exc
+                raise
 
     async def get_or_create_personal(
         self,
@@ -206,7 +219,13 @@ class SqlAlchemyMemberRepository:
                             ChatMemberModel.chat_id == chat_id,
                             ChatMemberModel.user_id == user_id,
                         )
-                        .values(last_read_at=last_read_at)
+                        .values(
+                            last_read_at=case(
+                                (ChatMemberModel.last_read_at.is_(None), last_read_at),
+                                (ChatMemberModel.last_read_at < last_read_at, last_read_at),
+                                else_=ChatMemberModel.last_read_at,
+                            )
+                        )
                     )
                     result = await session.execute(stmt)
                     return (result.rowcount or 0) > 0

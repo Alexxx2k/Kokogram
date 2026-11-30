@@ -14,11 +14,18 @@ class ConstraintViolationError(ValueError):
 
 
 def _validate_chat_constraints(chat: ChatRecord) -> None:
+    if chat.type not in (ChatType.PERSONAL, ChatType.GROUP):
+        raise ConstraintViolationError("ck_chats_type", f"Invalid chat type: {chat.type}")
     if chat.type == ChatType.GROUP:
-        if chat.title is None or len(chat.title) < 1 or chat.direct_key is not None:
+        if (
+            chat.title is None
+            or len(chat.title) < 1
+            or len(chat.title) > 20
+            or chat.direct_key is not None
+        ):
             raise ConstraintViolationError(
                 "ck_chats_group_fields",
-                "Group chat requires non-empty title and null direct_key",
+                "Group chat requires 1-20 char title and null direct_key",
             )
     elif chat.type == ChatType.PERSONAL:
         if chat.title is not None or not chat.direct_key:
@@ -44,10 +51,15 @@ class InMemoryMemberRepository:
         existing = self._members.get(key)
         if existing is None:
             return False
-        self._members[key] = replace(existing, last_read_at=last_read_at)
+        if existing.last_read_at is None or last_read_at > existing.last_read_at:
+            self._members[key] = replace(existing, last_read_at=last_read_at)
         return True
 
     def add_member_sync(self, member: MemberRecord) -> MemberRecord:
+        if member.role not in (MemberRole.OWNER, MemberRole.ADMIN, MemberRole.MEMBER):
+            raise ConstraintViolationError(
+                "ck_chat_members_role", f"Invalid member role: {member.role}"
+            )
         key = (member.chat_id, member.user_id)
         if key in self._members:
             raise ConstraintViolationError(

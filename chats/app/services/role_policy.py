@@ -40,11 +40,14 @@ class RolePolicy:
     @staticmethod
     def can_change_role(
         actor_role: MemberRole | None,
-        target_role: MemberRole | None = None,
+        target_role: MemberRole | None,
+        new_role: MemberRole | None = None,
     ) -> bool:
         if actor_role != MemberRole.OWNER:
             return False
-        if target_role == MemberRole.OWNER:
+        if target_role not in (MemberRole.ADMIN, MemberRole.MEMBER):
+            return False
+        if new_role is not None and new_role not in (MemberRole.ADMIN, MemberRole.MEMBER):
             return False
         return True
 
@@ -52,9 +55,10 @@ class RolePolicy:
     def require_change_role(
         cls,
         actor_role: MemberRole | None,
-        target_role: MemberRole | None = None,
+        target_role: MemberRole | None,
+        new_role: MemberRole | None = None,
     ) -> None:
-        if not cls.can_change_role(actor_role, target_role):
+        if not cls.can_change_role(actor_role, target_role, new_role):
             raise AppError(ErrorCode.FORBIDDEN)
 
     @staticmethod

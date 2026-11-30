@@ -1,13 +1,14 @@
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Response, status
+from fastapi import APIRouter, Body, Depends, Response, status
 
 from chats.app.api.dependencies import get_chat_query_service, get_chat_service
 from chats.app.api.schemas import (
     InternalMembershipResponse,
     InternalPersonalChatRequest,
     InternalPersonalChatResponse,
+    InternalUpdateLastReadRequest,
 )
 from chats.app.services.chat_query_service import ChatQueryService
 from chats.app.services.chat_service import ChatService
@@ -42,6 +43,11 @@ async def update_last_read(
     chat_id: UUID,
     user_id: UUID,
     chat_service: Annotated[ChatService, Depends(get_chat_service)],
+    payload: Annotated[InternalUpdateLastReadRequest | None, Body()] = None,
 ) -> Response:
-    await chat_service.update_last_read(chat_id=chat_id, user_id=user_id)
+    await chat_service.update_last_read(
+        chat_id=chat_id,
+        user_id=user_id,
+        last_read_at=payload.last_read_at if payload is not None else None,
+    )
     return Response(status_code=status.HTTP_204_NO_CONTENT)

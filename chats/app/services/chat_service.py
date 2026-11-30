@@ -1,4 +1,5 @@
 import logging
+from datetime import datetime
 from typing import Any
 from uuid import UUID
 
@@ -182,12 +183,18 @@ class ChatService:
             recipient_ids=recipient_ids,
         )
 
-    async def update_last_read(self, chat_id: UUID, user_id: UUID) -> None:
+    async def update_last_read(
+        self,
+        chat_id: UUID,
+        user_id: UUID,
+        last_read_at: datetime | None = None,
+    ) -> None:
         chat = await self._chat_repo.get_by_id(chat_id)
         if chat is None:
             raise AppError(ErrorCode.NOT_FOUND)
 
-        updated = await self._member_repo.update_last_read(chat_id, user_id, self._clock.now())
+        effective_last_read = last_read_at if last_read_at is not None else self._clock.now()
+        updated = await self._member_repo.update_last_read(chat_id, user_id, effective_last_read)
         if not updated:
             raise AppError(ErrorCode.NOT_MEMBER)
 
