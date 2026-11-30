@@ -30,7 +30,17 @@ class MemoryMessageRepository:
             if time_str.endswith("Z"):
                 time_str = time_str[:-1] + "+00:00"
 
-            return datetime.fromisoformat(time_str), data["id"]
+            if (
+                not isinstance(data, dict)
+                or not isinstance(data.get("t"), str)
+                or not isinstance(data.get("id"), str)
+            ):
+                raise ValueError("Invalid cursor payload")
+            dt = datetime.fromisoformat(time_str)
+            if dt.tzinfo is None:
+                raise ValueError("Naive datetime in cursor")
+            return dt, data["id"]
+
         except (ValueError, KeyError, TypeError, base64.binascii.Error):
             raise AppError(
                 ErrorCode.VALIDATION_ERROR,

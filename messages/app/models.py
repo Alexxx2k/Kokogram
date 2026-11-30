@@ -52,7 +52,6 @@ class MessageDTO(BaseModel):
     created_at: datetime
     edited_at: datetime | None = None
 
-    # Внутренние поля, скрытые от клиента и брокера
     is_reply: bool = Field(default=False, exclude=True)
     reply_to_id: str | None = Field(default=None, exclude=True)
 

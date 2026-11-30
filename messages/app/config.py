@@ -8,7 +8,7 @@ class Settings(BaseSettings):
     DEFAULT_PAGE_LIMIT: int = 30
     MAX_PAGE_LIMIT: int = 100
 
-    model_config = SettingsConfigDict(env_file=".env")
+    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
 
 settings = Settings()

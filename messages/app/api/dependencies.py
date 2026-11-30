@@ -25,12 +25,10 @@ def get_repo() -> MemoryMessageRepository:
     return MemoryMessageRepository()
 
 
-@lru_cache
 def get_policy(clock: SystemClock = Depends(get_clock)) -> MessagePolicy:
     return MessagePolicy(clock=clock)
 
 
-@lru_cache
 def get_publisher(
     clock: SystemClock = Depends(get_clock),
     id_generator: UuidGenerator = Depends(get_id_generator),
