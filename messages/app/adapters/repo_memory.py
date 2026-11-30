@@ -2,7 +2,7 @@ import base64
 import json
 from datetime import datetime
 
-from messages.app.api.schemas import MessageDTO
+from messages.app.models import MessageDTO
 
 
 class MemoryMessageRepository:
@@ -48,13 +48,16 @@ class MemoryMessageRepository:
             self._chat_messages[message.chat_id].append(message.id)
 
     async def get_by_id(self, message_id: str) -> MessageDTO | None:
-        return self._messages.get(message_id)
+        msg = self._messages.get(message_id)
+        if msg:
+            return msg.model_copy(deep=True)
+        return None
 
     async def get_history(
         self, chat_id: str, user_id: str, limit: int, before_cursor: str | None
     ) -> tuple[list[MessageDTO], str | None]:
         chat_msg_ids = self._chat_messages.get(chat_id, [])
-        messages = [self._messages[mid] for mid in chat_msg_ids]
+        messages = [self._messages[mid] for mid in chat_msg_ids if mid in self._messages]
 
         messages.sort(key=lambda m: (m.created_at, m.id), reverse=True)
 
@@ -71,7 +74,7 @@ class MemoryMessageRepository:
         if has_next and result_messages:
             next_cursor = self._encode_cursor(result_messages[-1])
 
-        return result_messages, next_cursor
+        return [m.model_copy(deep=True) for m in result_messages], next_cursor
 
     async def mark_deleted_for_all(self, message_id: str) -> None:
         if message_id in self._messages:

@@ -2,7 +2,7 @@ from datetime import datetime, timedelta
 
 from kokogram_shared import AppError, Clock, ErrorCode, ValidationReason
 
-from messages.app.api.schemas import EntityDTO
+from messages.app.models import EntityDTO
 
 MAX_TEXT_LENGTH = 2000
 EDIT_WINDOW_HOURS = 24

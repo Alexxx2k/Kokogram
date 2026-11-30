@@ -3,13 +3,13 @@ from typing import Literal
 
 from kokogram_shared import AppError, Clock, ErrorCode, IdGenerator
 
-from messages.app.api.schemas import (
+from messages.app.models import (
     EditMessageRequest,
+    MembershipDTO,
     MessageDTO,
     ReplyToDTO,
     SendMessageRequest,
 )
-from messages.app.models import MembershipDTO
 from messages.app.ports.chats_client import ChatsClient
 from messages.app.ports.event_publisher import EventPublisher
 from messages.app.ports.message_repo import MessageRepository
@@ -38,8 +38,8 @@ class MessageService:
         self.id_generator = id_generator
         self.clock = clock
 
-    def _get_recipient_ids(self, membership: MembershipDTO, sender_id: str) -> list[str]:
-        return [m.user_id for m in membership.members if m.user_id != sender_id]
+    def _get_recipient_ids(self, membership: MembershipDTO) -> list[str]:
+        return [m.user_id for m in membership.members]
 
     async def send_message(
         self, chat_id: str, user_id: str, request: SendMessageRequest
@@ -98,10 +98,16 @@ class MessageService:
 
         logger.info(
             "message_created",
-            extra={"message_id": message.id, "chat_id": chat_id, "sender_id": user_id},
+            extra={
+                "message_id": message.id,
+                "chat_id": chat_id,
+                "sender_id": user_id,
+            },
         )
 
-        recipient_ids = self._get_recipient_ids(membership, user_id)
+        message = await self._attach_reply_info(message)
+
+        recipient_ids = self._get_recipient_ids(membership)
         await self.publisher.publish(
             "message.created",
             {
@@ -110,7 +116,7 @@ class MessageService:
             },
         )
 
-        return await self._attach_reply_info(message)
+        return message
 
     async def get_history(
         self, chat_id: str, user_id: str, limit: int, before: str | None
@@ -144,7 +150,11 @@ class MessageService:
         except AppError as e:
             logger.warning(
                 "edit_failed",
-                extra={"message_id": message_id, "user_id": user_id, "error": str(e)},
+                extra={
+                    "message_id": message_id,
+                    "user_id": user_id,
+                    "error": str(e),
+                },
             )
             raise
 
@@ -166,8 +176,11 @@ class MessageService:
         )
 
         membership = await self.chats_client.check_membership(message.chat_id, user_id)
-        recipient_ids = self._get_recipient_ids(membership, user_id)
 
+        updated_message = await self._attach_reply_info(updated_message)
+        await self._populate_status(updated_message, user_id, membership)
+
+        recipient_ids = self._get_recipient_ids(membership)
         await self.publisher.publish(
             "message.edited",
             {
@@ -176,7 +189,7 @@ class MessageService:
             },
         )
 
-        return await self._attach_reply_info(updated_message)
+        return updated_message
 
     async def delete_message(
         self, message_id: str, user_id: str, scope: Literal["all", "me"]
@@ -203,7 +216,7 @@ class MessageService:
             )
 
             membership = await self.chats_client.check_membership(message.chat_id, user_id)
-            recipient_ids = self._get_recipient_ids(membership, user_id)
+            recipient_ids = self._get_recipient_ids(membership)
 
             await self.publisher.publish(
                 "message.deleted",
@@ -242,7 +255,7 @@ class MessageService:
             extra={"chat_id": chat_id, "user_id": user_id},
         )
 
-        recipient_ids = self._get_recipient_ids(membership, user_id)
+        recipient_ids = self._get_recipient_ids(membership)
 
         await self.publisher.publish(
             "message.read",
@@ -255,7 +268,11 @@ class MessageService:
         )
 
     async def _populate_reply_to(self, message: MessageDTO) -> None:
-        if not message.is_reply or not message.reply_to_id:
+        if not message.is_reply:
+            return
+
+        if not message.reply_to_id:
+            message.reply_to = ReplyToDTO(deleted=True)
             return
 
         original_msg = await self.repo.get_by_id(message.reply_to_id)

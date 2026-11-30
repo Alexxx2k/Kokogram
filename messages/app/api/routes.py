@@ -3,13 +3,13 @@ from typing import Literal
 from fastapi import APIRouter, Depends, Header, Query
 
 from messages.app.api.dependencies import get_message_service
-from messages.app.api.schemas import (
+from messages.app.config import settings
+from messages.app.models import (
     EditMessageRequest,
     MessageDTO,
     MessageListResponse,
     SendMessageRequest,
 )
-from messages.app.config import settings
 from messages.app.services.message_service import MessageService
 
 router = APIRouter()
