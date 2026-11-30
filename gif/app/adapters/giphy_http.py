@@ -1,14 +1,10 @@
 import httpx
 from kokogram_shared import AppError, ErrorCode
 
-from gif.app.config import settings
-
 
 class GiphyHttpClient:
-    def __init__(self):
-        self.client = httpx.AsyncClient(
-            base_url=settings.GIPHY_BASE_URL, timeout=settings.GIPHY_TIMEOUT
-        )
+    def __init__(self, client: httpx.AsyncClient):
+        self.client = client
 
     async def _get(self, path: str, params: dict) -> list[dict]:
         try:

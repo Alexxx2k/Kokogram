@@ -22,9 +22,18 @@ services:
     image: kokogram-presence
     build: {<<: *service-build, args: {SERVICE: presence}}
   gif:
-    profiles: [full]
+    profiles: [ full ]
     image: kokogram-gif
-    build: {<<: *service-build, args: {SERVICE: gif}}
+    build: { <<: *service-build, args: { SERVICE: gif } }
+    environment:
+      GIPHY_BASE_URL: http://giphy-stub:8080
+      REDIS_URL: redis://redis:6379/0
+      ALLOW_INSECURE_STUB_URLS: "true"
+    depends_on:
+      redis:
+        condition: service_healthy
+      giphy-stub:
+        condition: service_healthy
   gateway:
     profiles: [full]
     image: kokogram-gateway

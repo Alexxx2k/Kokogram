@@ -2,7 +2,6 @@ import logging
 
 from kokogram_shared import AppError
 
-from gif.app.config import settings
 from gif.app.ports.cache import GifCache
 from gif.app.ports.cdn import CdnClient
 from gif.app.services.url_validator import validate_url
@@ -11,12 +10,13 @@ logger = logging.getLogger("gif")
 
 
 class CheckService:
-    def __init__(self, cdn: CdnClient, cache: GifCache):
+    def __init__(self, cdn: CdnClient, cache: GifCache, allow_insecure_urls: bool = False):
         self.cdn = cdn
         self.cache = cache
+        self.allow_insecure_urls = allow_insecure_urls
 
-    async def check(self, url: str) -> dict:
-        is_valid, reason = validate_url(url, settings.ALLOWED_HOSTS)
+    async def check(self, url: str, allowed_hosts: list[str], cache_ttl: int) -> dict:
+        is_valid, reason = validate_url(url, allowed_hosts, self.allow_insecure_urls)
         if not is_valid:
             logger.warning("url_invalid", extra={"url": url, "reason": reason})
             return {"valid": False, "reason": reason}
@@ -41,5 +41,5 @@ class CheckService:
             logger.warning("file_too_large", extra={"url": url, "size": content_length})
             return {"valid": False, "reason": "file_too_large"}
 
-        await self.cache.set(cache_key, "valid", settings.CACHE_TTL_CHECK)
+        await self.cache.set(cache_key, "valid", cache_ttl)
         return {"valid": True, "reason": None}
