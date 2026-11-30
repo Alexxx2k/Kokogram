@@ -25,17 +25,17 @@ class MemoryMessageRepository:
         try:
             decoded = base64.urlsafe_b64decode(cursor.encode()).decode()
             data = json.loads(decoded)
-
-            time_str = data["t"]
-            if time_str.endswith("Z"):
-                time_str = time_str[:-1] + "+00:00"
-
             if (
                 not isinstance(data, dict)
                 or not isinstance(data.get("t"), str)
                 or not isinstance(data.get("id"), str)
             ):
                 raise ValueError("Invalid cursor payload")
+
+            time_str = data["t"]
+            if time_str.endswith("Z"):
+                time_str = time_str[:-1] + "+00:00"
+
             dt = datetime.fromisoformat(time_str)
             if dt.tzinfo is None:
                 raise ValueError("Naive datetime in cursor")
