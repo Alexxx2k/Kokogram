@@ -4,6 +4,9 @@ export
 endif
 
 COMPOSE = docker compose -f docker-compose.test.yml
+ifneq (,$(wildcard docker-compose.local.yml))
+COMPOSE += -f docker-compose.local.yml
+endif
 
 .PHONY: help up up-full svc down restart ps logs clean migrate migrate-down
 
@@ -12,6 +15,7 @@ help: ## Показать список команд
 
 up: ## Поднять инфраструктуру (profile infra) и дождаться готовности
 	$(COMPOSE) --profile infra up -d --build --wait --wait-timeout 180
+	$(COMPOSE) --profile full run --rm --build s3-init
 
 up-full: ## Поднять всю систему (profile full): инфраструктура и сервисы
 	$(COMPOSE) --profile full up -d --build --wait --wait-timeout 180
