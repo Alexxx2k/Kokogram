@@ -11,7 +11,10 @@ def validate_url(
     except Exception:
         return False, "invalid_url"
 
-    if not allow_insecure:
+    if allow_insecure:
+        if parsed.scheme not in ("http", "https"):
+            return False, "invalid_url"
+    else:
         if parsed.scheme != "https":
             return False, "invalid_url"
         if parsed.port is not None and parsed.port != 443:
