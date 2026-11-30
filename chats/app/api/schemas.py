@@ -1,7 +1,7 @@
 from datetime import datetime
 from uuid import UUID
 
-from pydantic import BaseModel
+from pydantic import AwareDatetime, BaseModel
 
 from chats.app.domain import ChatType, ChatView, MemberRole, MembershipInfo, UserProfile
 
@@ -66,7 +66,7 @@ class InternalPersonalChatRequest(BaseModel):
 
 
 class InternalUpdateLastReadRequest(BaseModel):
-    last_read_at: datetime | None = None
+    last_read_at: AwareDatetime | None = None
 
 
 class InternalPersonalChatResponse(BaseModel):

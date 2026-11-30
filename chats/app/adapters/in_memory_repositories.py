@@ -112,7 +112,11 @@ class InMemoryChatRepository:
         _validate_chat_constraints(chat)
 
         self._chats[chat.id] = chat
-        self._member_repo.add_member_sync(owner_member)
+        try:
+            self._member_repo.add_member_sync(owner_member)
+        except Exception:
+            self._chats.pop(chat.id, None)
+            raise
         return chat
 
     async def get_or_create_personal(

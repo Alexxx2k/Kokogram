@@ -14,8 +14,10 @@ class RolePolicy:
 
     @staticmethod
     def validate_title(title: str) -> str:
+        if len(title) > MAX_GROUP_TITLE_LENGTH:
+            raise AppError.validation(ValidationReason.TITLE_LENGTH, field="title")
         normalized = title.strip()
-        if not (MIN_GROUP_TITLE_LENGTH <= len(normalized) <= MAX_GROUP_TITLE_LENGTH):
+        if len(normalized) < MIN_GROUP_TITLE_LENGTH:
             raise AppError.validation(ValidationReason.TITLE_LENGTH, field="title")
         return normalized
 

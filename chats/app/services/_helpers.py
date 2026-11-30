@@ -16,9 +16,15 @@ def extract_peer_id_from_direct_key(direct_key: str | None, current_user_id: UUI
     left, right = direct_key.split(":", 1)
     current_str = str(current_user_id)
     if left == current_str:
-        return UUID(right)
+        try:
+            return UUID(right)
+        except ValueError:
+            return None
     if right == current_str:
-        return UUID(left)
+        try:
+            return UUID(left)
+        except ValueError:
+            return None
     return None
 
 

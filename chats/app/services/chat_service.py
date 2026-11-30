@@ -1,5 +1,5 @@
 import logging
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
@@ -136,12 +136,13 @@ class ChatService:
         chat = await self._chat_repo.get_by_id(chat_id)
         if chat is None:
             raise AppError(ErrorCode.NOT_FOUND)
-
-        member = await self._member_repo.get_member(chat_id, current_user_id)
         if chat.type != ChatType.GROUP:
             raise AppError(ErrorCode.FORBIDDEN)
+
+        member = await self._member_repo.get_member(chat_id, current_user_id)
         RolePolicy.require_edit_group(member.role if member is not None else None)
-        assert member is not None
+        if member is None:
+            raise AppError(ErrorCode.FORBIDDEN)
 
         clean_title = RolePolicy.validate_title(title)
         updated = await self._chat_repo.update_title(chat_id, clean_title)
@@ -164,10 +165,10 @@ class ChatService:
         chat = await self._chat_repo.get_by_id(chat_id)
         if chat is None:
             raise AppError(ErrorCode.NOT_FOUND)
-
-        member = await self._member_repo.get_member(chat_id, current_user_id)
         if chat.type != ChatType.GROUP:
             raise AppError(ErrorCode.FORBIDDEN)
+
+        member = await self._member_repo.get_member(chat_id, current_user_id)
         RolePolicy.require_delete_group(member.role if member is not None else None)
 
         members = await self._member_repo.list_members(chat_id)
@@ -189,11 +190,20 @@ class ChatService:
         user_id: UUID,
         last_read_at: datetime | None = None,
     ) -> None:
+        if last_read_at is not None:
+            if last_read_at.tzinfo is None or last_read_at.utcoffset() is None:
+                raise AppError(
+                    ErrorCode.VALIDATION_ERROR,
+                    details=[{"field": "last_read_at", "reason": "timezone_required"}],
+                )
+            effective_last_read = last_read_at.astimezone(UTC)
+        else:
+            effective_last_read = self._clock.now()
+
         chat = await self._chat_repo.get_by_id(chat_id)
         if chat is None:
             raise AppError(ErrorCode.NOT_FOUND)
 
-        effective_last_read = last_read_at if last_read_at is not None else self._clock.now()
         updated = await self._member_repo.update_last_read(chat_id, user_id, effective_last_read)
         if not updated:
             raise AppError(ErrorCode.NOT_MEMBER)

@@ -1,4 +1,5 @@
 import asyncio
+import logging
 from dataclasses import dataclass, field
 from typing import Annotated
 from uuid import UUID
@@ -35,6 +36,8 @@ from chats.app.ports.member_repository import MemberRepository
 from chats.app.ports.users_client import UsersClient
 from chats.app.services.chat_query_service import ChatQueryService
 from chats.app.services.chat_service import ChatService
+
+logger = logging.getLogger(__name__)
 
 _clock = SystemClock()
 _id_generator = UuidGenerator()
@@ -102,7 +105,7 @@ def get_url_signer(
     )
 
 
-def get_session_factory(
+async def get_session_factory(
     request: Request,
     config: Annotated[ChatsConfig, Depends(get_chats_config)],
 ) -> async_sessionmaker[AsyncSession] | None:
@@ -122,7 +125,12 @@ def get_session_factory(
         if stored_loop is loop and not stored_loop.is_closed():
             return factory
 
-    engine = create_async_engine(config.database_url, pool_pre_ping=True)
+    engine = create_async_engine(
+        config.database_url,
+        pool_pre_ping=True,
+        pool_timeout=5,
+        connect_args={"timeout": 5},
+    )
     factory = async_sessionmaker(
         engine,
         class_=AsyncSession,
@@ -132,7 +140,13 @@ def get_session_factory(
     return factory
 
 
-def get_http_client(request: Request) -> httpx.AsyncClient:
+async def get_http_client(
+    request: Request,
+    config: Annotated[ChatsConfig, Depends(get_chats_config)],
+) -> httpx.AsyncClient | None:
+    if config.use_mock_users_client:
+        return None
+
     resources = get_app_resources(request.app)
     stale_keys = [
         key
@@ -160,17 +174,25 @@ async def close_app_resources(application: FastAPI) -> None:
     if resources is None:
         return
 
+    current_loop = asyncio.get_running_loop()
+
     engines = list(resources.engines.values())
     resources.engines.clear()
     for stored_loop, engine, _ in engines:
-        if not stored_loop.is_closed():
-            await engine.dispose()
+        if stored_loop is current_loop and not stored_loop.is_closed():
+            try:
+                await engine.dispose()
+            except Exception:
+                logger.warning("Failed to dispose SQLAlchemy engine", exc_info=True)
 
     clients = list(resources.http_clients.values())
     resources.http_clients.clear()
     for stored_loop, client in clients:
-        if not stored_loop.is_closed() and not client.is_closed:
-            await client.aclose()
+        if stored_loop is current_loop and not stored_loop.is_closed() and not client.is_closed:
+            try:
+                await client.aclose()
+            except Exception:
+                logger.warning("Failed to close httpx client", exc_info=True)
 
 
 def get_chat_repository(
@@ -202,9 +224,9 @@ def get_member_repository(
 def get_users_client(
     request: Request,
     config: Annotated[ChatsConfig, Depends(get_chats_config)],
-    http_client: Annotated[httpx.AsyncClient, Depends(get_http_client)],
+    http_client: Annotated[httpx.AsyncClient | None, Depends(get_http_client)],
 ) -> UsersClient:
-    if config.use_mock_users_client:
+    if config.use_mock_users_client or http_client is None:
         return get_app_resources(request.app).in_memory_users_client
     return HttpUsersClient(base_url=config.users_service_url, client=http_client)
 

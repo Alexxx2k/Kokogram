@@ -84,7 +84,8 @@ class SqlAlchemyChatRepository:
                         session.add(chat_row)
                         await session.flush()
                         session.add(member_row)
-                    return chat_row.to_domain()
+                        result = chat_row.to_domain()
+                    return result
             except IntegrityError as exc:
                 if _is_user_fk_violation(exc):
                     raise AppError(ErrorCode.NOT_FOUND) from exc
@@ -125,7 +126,8 @@ class SqlAlchemyChatRepository:
                         session.add(chat_row)
                         await session.flush()
                         session.add_all(member_rows)
-                    return chat_row.to_domain(), True
+                        result = chat_row.to_domain()
+                    return result, True
             except IntegrityError as exc:
                 if _is_direct_key_conflict(exc):
                     winner = await self.get_by_direct_key(chat.direct_key)

@@ -51,16 +51,26 @@ class HttpUsersClient:
                     raise AppError(ErrorCode.SERVICE_UNAVAILABLE)
 
                 data = response.json()
-                for item in data.get("items", []):
+                if not isinstance(data, dict):
+                    raise AppError(ErrorCode.SERVICE_UNAVAILABLE)
+                items = data.get("items", [])
+                if not isinstance(items, list):
+                    raise AppError(ErrorCode.SERVICE_UNAVAILABLE)
+                for item in items:
+                    if not isinstance(item, dict):
+                        raise AppError(ErrorCode.SERVICE_UNAVAILABLE)
+                    username = item.get("username")
+                    if not isinstance(username, str):
+                        raise AppError(ErrorCode.SERVICE_UNAVAILABLE)
                     uid = UUID(str(item["id"]))
                     profiles[uid] = UserProfile(
                         id=uid,
-                        username=item["username"],
+                        username=username,
                         status=item.get("status"),
                         avatar_url=item.get("avatar_url"),
                     )
             return profiles
-        except (httpx.RequestError, ValueError, KeyError, TypeError) as exc:
+        except (httpx.RequestError, ValueError, KeyError, TypeError, AttributeError) as exc:
             raise AppError(ErrorCode.SERVICE_UNAVAILABLE) from exc
         finally:
             if should_close:
@@ -82,11 +92,13 @@ class HttpUsersClient:
                 raise AppError(ErrorCode.SERVICE_UNAVAILABLE)
 
             data = response.json()
+            if not isinstance(data, dict):
+                raise AppError(ErrorCode.SERVICE_UNAVAILABLE)
             return ContactCheckResult(
                 user_exists=bool(data["user_exists"]),
                 is_contact=bool(data["is_contact"]),
             )
-        except (httpx.RequestError, ValueError, KeyError, TypeError) as exc:
+        except (httpx.RequestError, ValueError, KeyError, TypeError, AttributeError) as exc:
             raise AppError(ErrorCode.SERVICE_UNAVAILABLE) from exc
         finally:
             if should_close:
