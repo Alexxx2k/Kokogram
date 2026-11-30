@@ -4,10 +4,10 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, Query
 from kokogram_shared import UrlSigner
 
-from app.api.dependencies import get_current_user, get_profile_service, get_url_signer
-from app.api.schemas import OwnUserResponse, UpdateProfileRequest, UserResponse, UsersResponse
-from app.models import User
-from app.services.profile import ProfileService
+from users.app.api.dependencies import get_current_user, get_profile_service, get_url_signer
+from users.app.api.schemas import OwnUserResponse, UpdateProfileRequest, UserResponse, UsersResponse
+from users.app.models import User
+from users.app.services.profile import ProfileService
 
 router = APIRouter(prefix="/users", tags=["users"], dependencies=[Depends(get_current_user)])
 
@@ -33,9 +33,9 @@ async def update_own_profile(
 
 @router.get("", response_model=UsersResponse)
 async def search_users(
-    username: Annotated[str, Query()],
     service: Annotated[ProfileService, Depends(get_profile_service)],
     signer: Annotated[UrlSigner, Depends(get_url_signer)],
+    username: Annotated[str | None, Query()] = None,
 ) -> UsersResponse:
     users = await service.search(username)
     return UsersResponse(items=[UserResponse.from_user(user, signer) for user in users])

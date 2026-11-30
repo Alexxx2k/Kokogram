@@ -3,15 +3,15 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Response, status
 from kokogram_shared import UrlSigner
 
-from app.api.dependencies import (
+from users.app.api.dependencies import (
     get_auth_service,
     get_bearer_token,
     get_session_service,
     get_url_signer,
 )
-from app.api.schemas import LoginRequest, LoginResponse, RegisterRequest, UserResponse
-from app.services.auth import AuthService
-from app.services.sessions import SessionService
+from users.app.api.schemas import LoginRequest, LoginResponse, RegisterRequest, UserResponse
+from users.app.services.auth import AuthService
+from users.app.services.sessions import SessionService
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 

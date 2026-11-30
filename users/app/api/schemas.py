@@ -5,7 +5,7 @@ from uuid import UUID
 from kokogram_shared import UrlSigner
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, StrictStr, field_validator
 
-from app.models import User
+from users.app.models import User
 
 
 class RegisterRequest(BaseModel):

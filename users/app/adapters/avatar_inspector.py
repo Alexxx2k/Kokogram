@@ -1,5 +1,4 @@
 import asyncio
-import warnings
 from io import BytesIO
 
 from kokogram_shared import AppError, ValidationReason
@@ -13,13 +12,15 @@ class PillowAvatarInspector:
     @staticmethod
     def _inspect(data: bytes) -> str:
         try:
-            with warnings.catch_warnings():
-                warnings.simplefilter("error", Image.DecompressionBombWarning)
-                with Image.open(BytesIO(data), formats=["JPEG", "PNG"]) as image:
-                    image_format = image.format
-                    image.verify()
-                with Image.open(BytesIO(data), formats=["JPEG", "PNG"]) as image:
-                    image.load()
+            with Image.open(BytesIO(data), formats=["JPEG", "PNG"]) as image:
+                if Image.MAX_IMAGE_PIXELS is not None and (
+                    image.width * image.height > Image.MAX_IMAGE_PIXELS
+                ):
+                    raise ValueError("Слишком большое разрешение аватара")
+                image_format = image.format
+                image.verify()
+            with Image.open(BytesIO(data), formats=["JPEG", "PNG"]) as image:
+                image.load()
             return "image/jpeg" if image_format == "JPEG" else "image/png"
         except (
             UnidentifiedImageError,

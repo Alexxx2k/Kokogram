@@ -4,8 +4,8 @@ from uuid import UUID
 
 from kokogram_shared import AppError, Clock, ErrorCode, IdGenerator, TokenGenerator
 
-from app.models import Session, SessionToken
-from app.ports.session_repository import SessionRepository
+from users.app.models import Session, SessionToken
+from users.app.ports.session_repository import SessionRepository
 
 
 class SessionService:
@@ -35,6 +35,7 @@ class SessionService:
             created_at=now,
             expires_at=now + self._ttl,
         )
+        await self._sessions.delete_expired(user_id, now)
         await self._sessions.add(session)
         return SessionToken(token=token, expires_at=session.expires_at)
 

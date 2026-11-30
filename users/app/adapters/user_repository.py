@@ -5,10 +5,10 @@ from uuid import UUID
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.adapters.database import translate_database_errors
-from app.adapters.tables import users
-from app.models import User
-from app.ports.user_repository import ProfileChanges
+from users.app.adapters.database import translate_database_errors
+from users.app.adapters.tables import users
+from users.app.models import User
+from users.app.ports.user_repository import ProfileChanges
 
 
 class SqlAlchemyUserRepository:

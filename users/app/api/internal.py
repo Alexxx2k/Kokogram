@@ -3,16 +3,16 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Query
 from kokogram_shared import UrlSigner
 
-from app.api.dependencies import get_profile_service, get_session_service, get_url_signer
-from app.api.schemas import (
+from users.app.api.dependencies import get_profile_service, get_session_service, get_url_signer
+from users.app.api.schemas import (
     UserIdsQuery,
     UserResponse,
     UsersResponse,
     VerifySessionRequest,
     VerifySessionResponse,
 )
-from app.services.profile import ProfileService
-from app.services.sessions import SessionService
+from users.app.services.profile import ProfileService
+from users.app.services.sessions import SessionService
 
 router = APIRouter(prefix="/internal", tags=["internal"])
 

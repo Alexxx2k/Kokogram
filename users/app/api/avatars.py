@@ -4,16 +4,17 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, File, Query, Response, UploadFile
 from kokogram_shared import UrlSigner
 
-from app.api.dependencies import (
+from users.app.api.dependencies import (
     get_avatar_service,
     get_current_user,
     get_settings,
     get_url_signer,
+    verify_avatar_signature,
 )
-from app.api.schemas import OwnUserResponse
-from app.config import Settings
-from app.models import User
-from app.services.avatars import AvatarService
+from users.app.api.schemas import OwnUserResponse
+from users.app.config import Settings
+from users.app.models import User
+from users.app.services.avatars import AvatarService
 
 router = APIRouter(prefix="/users", tags=["avatars"])
 
@@ -33,7 +34,7 @@ async def upload_avatar(
     return OwnUserResponse.from_user(await service.replace(user.id, data), signer)
 
 
-@router.get("/{user_id}/avatar")
+@router.get("/{user_id}/avatar", dependencies=[Depends(verify_avatar_signature)])
 async def download_avatar(
     user_id: UUID,
     service: Annotated[AvatarService, Depends(get_avatar_service)],

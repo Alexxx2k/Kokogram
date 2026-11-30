@@ -6,7 +6,7 @@ from kokogram_shared import AppError, ErrorCode
 from sqlalchemy.exc import IntegrityError, InterfaceError, OperationalError, TimeoutError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
-from app.ports.transaction_hooks import Cleanup
+from users.app.ports.transaction_hooks import Cleanup
 
 logger = logging.getLogger(__name__)
 

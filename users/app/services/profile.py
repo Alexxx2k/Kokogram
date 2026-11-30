@@ -3,9 +3,9 @@ from uuid import UUID
 
 from kokogram_shared import AppError, ErrorCode
 
-from app.models import User
-from app.ports.user_repository import ProfileChanges, UserRepository
-from app.validators import validate_status, validate_username
+from users.app.models import User
+from users.app.ports.user_repository import ProfileChanges, UserRepository
+from users.app.validators import validate_status, validate_username
 
 
 class ProfileService:
@@ -29,7 +29,7 @@ class ProfileService:
             raise AppError(ErrorCode.NOT_FOUND)
         return user
 
-    async def search(self, username: str) -> list[User]:
+    async def search(self, username: str | None) -> list[User]:
         username = validate_username(username)
         user = await self._users.get_by_username(username)
         return [user] if user is not None else []

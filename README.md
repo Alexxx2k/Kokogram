@@ -16,7 +16,6 @@ Kokogram позволяет вести личные и групповые чат
 
 - FS-спецификация: `docs/FS-spec.pdf`
 - HLD: `docs/HLD.pdf`
-- Сервис пользователей: [запуск, настройки и API](users/README.md)
 
 ## Структура репозитория
 
@@ -137,7 +136,8 @@ make help  # список всех команд
 
 Веб-интерфейс SeaweedFS Filer доступен на [http://localhost:8888](http://localhost:8888).
 Он позволяет просматривать файлы хранилища; S3 buckets находятся в `/buckets/`.
-После создания bucket `kokogram` его содержимое можно открыть по адресу
+Init-контейнер `s3-init` создаёт bucket из `S3_BUCKET`, если его ещё нет.
+По умолчанию это `kokogram`; его содержимое можно открыть по адресу
 [http://localhost:8888/buckets/kokogram/](http://localhost:8888/buckets/kokogram/).
 Filer уже запускается командой `server -s3`; отдельный контейнер для UI не нужен.
 Порт UI опубликован только на `127.0.0.1`.
@@ -189,12 +189,19 @@ source .venv/Scripts/activate  # Git Bash на Windows (для macOS/Linux: sour
 # Установка зависимостей сервиса
 pip install -r requirements.txt
 
-# Для users обязателен общий секрет подписи ссылок:
-# возьмите значение URL_SIGNING_SECRET из своей .env
-export URL_SIGNING_SECRET='<значение из .env>'
+# Вернуться в корень и загрузить настройки (Bash, shell-совместимый .env)
+cd ..
+set -a
+source .env
+set +a
 
-# Запуск сервиса
-uvicorn app.main:app --reload
+# Для локального запуска зависимости доступны через localhost
+export POSTGRES_HOST=localhost
+export S3_ENDPOINT_URL=http://localhost:8333
+
+# Для users обязателен URL_SIGNING_SECRET: заполните его в .env до source.
+# Например, случайное значение можно получить через openssl rand -hex 32.
+uvicorn users.app.main:app --reload --reload-dir users/app
 ```
 
 Проверка: `http://127.0.0.1:8000/health` -> `{"status": "ok"}`.
@@ -215,10 +222,23 @@ services:
 Затем выполните `make svc s=users`; Swagger будет доступен на
 [http://localhost:8001/docs](http://localhost:8001/docs).
 
-Для `users` перед обращением к API нужно применить миграции; для аватаров также
-создать S3 bucket. При своих учётных данных PostgreSQL/S3 экспортируйте их в
-окружение сервиса: локальный `uvicorn` автоматически `.env` не читает.
-Полная последовательность и запуск `users` в Docker описаны в [users/README.md](users/README.md).
+Особенности запуска `users`:
+
+- Перед обращением к API примените миграции из шага 2. Bucket для аватаров
+  создаётся автоматически при `make up` / `make up-full` контейнером `s3-init`.
+- Локальный `uvicorn` автоматически `.env` не читает. `DATABASE_URL`, если задан,
+  имеет приоритет над `POSTGRES_*`; при нестандартном порте задайте `POSTGRES_PORT`.
+- `URL_SIGNING_SECRET` обязателен при запуске вне Compose и должен совпадать
+  у сервисов пользователей, чатов и сообщений. Только тестовый Compose использует
+  fallback `kokogram-test-signing-secret`, если переменная не заполнена.
+- Если S3 требует авторизацию, задайте вместе `S3_ACCESS_KEY` и `S3_SECRET_KEY`.
+  Без них сервис отправляет неподписанные запросы в локальную SeaweedFS.
+- В Windows рекомендуется запуск через Docker: асинхронный psycopg несовместим
+  с ProactorEventLoop. Для ручного запуска требуется SelectorEventLoop.
+- В Swagger получите токен через `/auth/login` (логин — email или телефон),
+  затем вставьте токен в **Authorize** без префикса `Bearer`.
+- В `avatar_url` используется внешний префикс `/api/v1`. При обращении напрямую
+  к сервису удалите этот префикс, сохранив параметры `expires` и `sig`.
 
 В текущей реализации `users` доступны регистрация, вход и выход, проверка сессий,
 профиль, точный поиск, пакетная выдача профилей и аватары. Контакты и блокировки

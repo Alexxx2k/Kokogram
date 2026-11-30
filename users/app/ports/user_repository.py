@@ -2,7 +2,7 @@ from collections.abc import Sequence
 from typing import Protocol, TypedDict
 from uuid import UUID
 
-from app.models import User
+from users.app.models import User
 
 
 class ProfileChanges(TypedDict, total=False):

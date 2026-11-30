@@ -15,6 +15,7 @@ help: ## Показать список команд
 
 up: ## Поднять инфраструктуру (profile infra) и дождаться готовности
 	$(COMPOSE) --profile infra up -d --build --wait --wait-timeout 180
+	$(COMPOSE) --profile full run --rm --build s3-init
 
 up-full: ## Поднять всю систему (profile full): инфраструктура и сервисы
 	$(COMPOSE) --profile full up -d --build --wait --wait-timeout 180

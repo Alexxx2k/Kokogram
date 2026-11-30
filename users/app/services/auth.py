@@ -1,10 +1,10 @@
 from kokogram_shared import AppError, Clock, ErrorCode, IdGenerator
 
-from app.models import LoginResult, User
-from app.ports.password_hasher import PasswordHasher
-from app.ports.user_repository import UserRepository
-from app.services.sessions import SessionService
-from app.validators import (
+from users.app.models import LoginResult, User
+from users.app.ports.password_hasher import PasswordHasher
+from users.app.ports.user_repository import UserRepository
+from users.app.services.sessions import SessionService
+from users.app.validators import (
     normalize_contacts,
     normalize_email,
     normalize_phone,

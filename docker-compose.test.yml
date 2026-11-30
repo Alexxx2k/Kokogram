@@ -9,6 +9,11 @@ services:
     profiles: [full]
     image: kokogram-users
     build: {<<: *service-build, args: {SERVICE: users}}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      s3-init:
+        condition: service_completed_successfully
     environment:
       POSTGRES_HOST: postgres
       POSTGRES_PORT: "5432"
@@ -20,7 +25,7 @@ services:
       S3_BUCKET: ${S3_BUCKET:-kokogram}
       S3_ACCESS_KEY: ${S3_ACCESS_KEY:-}
       S3_SECRET_KEY: ${S3_SECRET_KEY:-}
-      URL_SIGNING_SECRET: ${URL_SIGNING_SECRET:-}
+      URL_SIGNING_SECRET: ${URL_SIGNING_SECRET:-kokogram-test-signing-secret}
   chats:
     profiles: [full]
     image: kokogram-chats
@@ -102,11 +107,59 @@ services:
       - "8333:8333"
       - "127.0.0.1:8888:8888"
     healthcheck:
-      test: ["CMD-SHELL", "wget -q --spider http://127.0.0.1:9333/cluster/status || exit 1"]
+      test: ["CMD-SHELL", "wget -q --spider http://127.0.0.1:9333/cluster/status && wget -q --spider http://127.0.0.1:8333/ || exit 1"]
       interval: 10s
       timeout: 5s
       retries: 10
       start_period: 15s
+
+  s3-init:
+    profiles: [full]
+    image: kokogram-users
+    build: {<<: *service-build, args: {SERVICE: users}}
+    depends_on:
+      seaweedfs:
+        condition: service_healthy
+    environment:
+      S3_ENDPOINT_URL: http://seaweedfs:8333
+      S3_REGION: ${S3_REGION:-us-east-1}
+      S3_BUCKET: ${S3_BUCKET:-kokogram}
+      # SeaweedFS без настроенной авторизации принимает тестовые ключи.
+      # CreateBucket требует подписанного запроса даже в локальном окружении.
+      AWS_ACCESS_KEY_ID: ${S3_ACCESS_KEY:-kokogram}
+      AWS_SECRET_ACCESS_KEY: ${S3_SECRET_KEY:-kokogram}
+    healthcheck:
+      disable: true
+    command:
+      - python
+      - -c
+      - |
+        import os
+        from contextlib import closing
+        import boto3
+        from botocore.config import Config
+        from botocore.exceptions import ClientError
+
+        region = os.environ["S3_REGION"]
+        bucket = os.environ["S3_BUCKET"]
+        with closing(boto3.client(
+            "s3", endpoint_url=os.environ["S3_ENDPOINT_URL"], region_name=region,
+            config=Config(signature_version="s3v4", s3={"addressing_style": "path"},
+                          connect_timeout=5, read_timeout=15),
+        )) as client:
+            try:
+                client.head_bucket(Bucket=bucket)
+            except ClientError as exc:
+                if exc.response["Error"]["Code"] not in {"404", "NoSuchBucket", "NotFound"}:
+                    raise
+                options = {"Bucket": bucket}
+                if region != "us-east-1":
+                    options["CreateBucketConfiguration"] = {"LocationConstraint": region}
+                try:
+                    client.create_bucket(**options)
+                except ClientError as create_error:
+                    if create_error.response["Error"]["Code"] != "BucketAlreadyOwnedByYou":
+                        raise
 
   giphy-stub:
     build: ./tools/giphy-stub

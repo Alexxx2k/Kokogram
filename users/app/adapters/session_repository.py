@@ -1,11 +1,13 @@
 from dataclasses import asdict
+from datetime import datetime
+from uuid import UUID
 
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.adapters.database import translate_database_errors
-from app.adapters.tables import sessions
-from app.models import Session
+from users.app.adapters.database import translate_database_errors
+from users.app.adapters.tables import sessions
+from users.app.models import Session
 
 
 class SqlAlchemySessionRepository:
@@ -29,4 +31,13 @@ class SqlAlchemySessionRepository:
         with translate_database_errors():
             await self._session.execute(
                 sa.delete(sessions).where(sessions.c.token_hash == token_hash)
+            )
+
+    async def delete_expired(self, user_id: UUID, now: datetime) -> None:
+        with translate_database_errors():
+            await self._session.execute(
+                sa.delete(sessions).where(
+                    sessions.c.user_id == user_id,
+                    sessions.c.expires_at <= now,
+                )
             )

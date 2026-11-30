@@ -1,8 +1,9 @@
 from collections.abc import AsyncIterator
 from datetime import timedelta
 from typing import Annotated
+from uuid import UUID
 
-from fastapi import Depends, Request
+from fastapi import Depends, Query, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from kokogram_shared import (
     AppError,
@@ -15,24 +16,25 @@ from kokogram_shared import (
     UrlSigner,
     UuidGenerator,
 )
+from kokogram_shared.logging import set_user_id
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.adapters.avatar_inspector import PillowAvatarInspector
-from app.adapters.database import TransactionCallbacks, translate_database_errors
-from app.adapters.password_hasher import BcryptPasswordHasher
-from app.adapters.session_repository import SqlAlchemySessionRepository
-from app.adapters.user_repository import SqlAlchemyUserRepository
-from app.config import Settings
-from app.models import User
-from app.ports.avatar_storage import AvatarInspector, AvatarStorage
-from app.ports.password_hasher import PasswordHasher
-from app.ports.session_repository import SessionRepository
-from app.ports.transaction_hooks import TransactionHooks
-from app.ports.user_repository import UserRepository
-from app.services.auth import AuthService
-from app.services.avatars import AvatarService
-from app.services.profile import ProfileService
-from app.services.sessions import SessionService
+from users.app.adapters.avatar_inspector import PillowAvatarInspector
+from users.app.adapters.database import TransactionCallbacks, translate_database_errors
+from users.app.adapters.password_hasher import BcryptPasswordHasher
+from users.app.adapters.session_repository import SqlAlchemySessionRepository
+from users.app.adapters.user_repository import SqlAlchemyUserRepository
+from users.app.config import Settings
+from users.app.models import User
+from users.app.ports.avatar_storage import AvatarInspector, AvatarStorage
+from users.app.ports.password_hasher import PasswordHasher
+from users.app.ports.session_repository import SessionRepository
+from users.app.ports.transaction_hooks import TransactionHooks
+from users.app.ports.user_repository import UserRepository
+from users.app.services.auth import AuthService
+from users.app.services.avatars import AvatarService
+from users.app.services.profile import ProfileService
+from users.app.services.sessions import SessionService
 
 _bearer = HTTPBearer(auto_error=False)
 
@@ -128,6 +130,7 @@ async def get_current_user(
     user = await users.get_by_id(user_id)
     if user is None:
         raise AppError(ErrorCode.UNAUTHORIZED)
+    set_user_id(str(user.id))
     return user
 
 
@@ -170,3 +173,14 @@ def get_avatar_service(
     return AvatarService(
         users, storage, inspector, id_generator, signer, hooks, settings.avatar_max_bytes
     )
+
+
+def verify_avatar_signature(
+    user_id: UUID,
+    signer: Annotated[UrlSigner, Depends(get_url_signer)],
+    expires: Annotated[str | None, Query()] = None,
+    sig: Annotated[str | None, Query()] = None,
+) -> None:
+    if expires is None or sig is None:
+        raise AppError(ErrorCode.UNAUTHORIZED)
+    signer.verify(f"/users/{user_id}/avatar", expires=expires, sig=sig)

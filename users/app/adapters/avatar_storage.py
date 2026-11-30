@@ -6,8 +6,8 @@ from botocore.config import Config
 from botocore.exceptions import BotoCoreError, ClientError
 from kokogram_shared import AppError, ErrorCode
 
-from app.config import Settings
-from app.ports.avatar_storage import AvatarFile
+from users.app.config import Settings
+from users.app.ports.avatar_storage import AvatarFile
 
 
 class S3AvatarStorage:
@@ -63,8 +63,10 @@ class S3AvatarStorage:
         finally:
             body.close()
         if len(data) > self._max_bytes:
-            raise AppError(ErrorCode.FILE_TOO_LARGE)
-        return AvatarFile(data=data, content_type=response["ContentType"])
+            raise AppError(ErrorCode.SERVICE_UNAVAILABLE)
+        return AvatarFile(
+            data=data, content_type=response.get("ContentType", "application/octet-stream")
+        )
 
     async def delete(self, key: str) -> None:
         try:
