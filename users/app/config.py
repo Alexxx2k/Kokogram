@@ -58,7 +58,7 @@ class Settings:
             signed_url_ttl_seconds=int(os.environ.get("SIGNED_URL_TTL_SECONDS", "900")),
             session_ttl_days=int(os.environ.get("SESSION_TTL_DAYS", "30")),
             avatar_max_bytes=int(os.environ.get("AVATAR_MAX_BYTES", "5242880")),
-            chats_service_url=os.environ.get("CHATS_SERVICE_URL", _DEFAULT_CHATS_SERVICE_URL),
+            chats_service_url=os.environ.get("CHATS_SERVICE_URL") or _DEFAULT_CHATS_SERVICE_URL,
             use_mock_chats_client=os.environ.get("USE_MOCK_CHATS_CLIENT", "").strip().lower()
             == "true",
         )
