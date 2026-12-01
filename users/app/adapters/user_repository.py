@@ -31,8 +31,8 @@ class SqlAlchemyUserRepository:
 
     async def get_by_id_for_update(self, user_id: UUID) -> User | None:
         return await self._fetch_one(
-            # чтоб строку заблочить до конца транзакции
-            sa.select(users).where(users.c.id == user_id).with_for_update()
+            # FOR NO KEY UPDATE совместим с проверкой FK при встречном добавлении контактов.
+            sa.select(users).where(users.c.id == user_id).with_for_update(key_share=True)
         )
 
     async def get_by_email(self, email: str) -> User | None:

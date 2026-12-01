@@ -2,6 +2,8 @@ import os
 from dataclasses import dataclass, field
 from urllib.parse import quote
 
+_DEFAULT_CHATS_SERVICE_URL = "http://localhost:8002"
+
 
 @dataclass(frozen=True)
 class Settings:
@@ -17,6 +19,8 @@ class Settings:
     signed_url_ttl_seconds: int = 15 * 60
     session_ttl_days: int = 30
     avatar_max_bytes: int = 5 * 1024 * 1024
+    chats_service_url: str = _DEFAULT_CHATS_SERVICE_URL
+    use_mock_chats_client: bool = False
 
     def __post_init__(self) -> None:
         if not 0 < self.signed_url_ttl_seconds <= 15 * 60:
@@ -54,4 +58,7 @@ class Settings:
             signed_url_ttl_seconds=int(os.environ.get("SIGNED_URL_TTL_SECONDS", "900")),
             session_ttl_days=int(os.environ.get("SESSION_TTL_DAYS", "30")),
             avatar_max_bytes=int(os.environ.get("AVATAR_MAX_BYTES", "5242880")),
+            chats_service_url=os.environ.get("CHATS_SERVICE_URL") or _DEFAULT_CHATS_SERVICE_URL,
+            use_mock_chats_client=os.environ.get("USE_MOCK_CHATS_CLIENT", "").strip().lower()
+            == "true",
         )

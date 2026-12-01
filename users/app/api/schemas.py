@@ -81,3 +81,16 @@ class VerifySessionRequest(BaseModel):
 
 class VerifySessionResponse(BaseModel):
     user_id: UUID
+
+
+class BlockCheckResponse(BaseModel):
+    blocked: bool
+
+
+class AddContactRequest(BaseModel):
+    user_id: UUID
+
+
+class ContactCheckResponse(BaseModel):
+    user_exists: bool
+    is_contact: bool

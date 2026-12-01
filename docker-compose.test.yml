@@ -13,7 +13,7 @@ services:
       postgres:
         condition: service_healthy
       s3-init:
-        condition: service_completed_successfully
+        condition: service_healthy
     environment:
       POSTGRES_HOST: postgres
       POSTGRES_PORT: "5432"
@@ -26,6 +26,8 @@ services:
       S3_ACCESS_KEY: ${S3_ACCESS_KEY:-}
       S3_SECRET_KEY: ${S3_SECRET_KEY:-}
       URL_SIGNING_SECRET: ${URL_SIGNING_SECRET:-kokogram-test-signing-secret}
+      CHATS_SERVICE_URL: http://chats:8000
+      USE_MOCK_CHATS_CLIENT: ${USE_MOCK_CHATS_CLIENT:-false}
   chats:
     profiles: [full]
     image: kokogram-chats
@@ -123,7 +125,8 @@ services:
       start_period: 15s
 
   s3-init:
-    profiles: [full]
+    profiles: *infra-profiles
+    init: true
     image: kokogram-users
     build: {<<: *service-build, args: {SERVICE: users}}
     depends_on:
@@ -138,17 +141,24 @@ services:
       AWS_ACCESS_KEY_ID: ${S3_ACCESS_KEY:-kokogram}
       AWS_SECRET_ACCESS_KEY: ${S3_SECRET_KEY:-kokogram}
     healthcheck:
-      disable: true
+      test: ["CMD", "test", "-f", "/tmp/s3-init-ready"]
+      interval: 2s
+      timeout: 1s
+      retries: 10
+      start_period: 30s
     command:
       - python
       - -c
       - |
         import os
         from contextlib import closing
+        from pathlib import Path
         import boto3
         from botocore.config import Config
         from botocore.exceptions import ClientError
 
+        ready = Path("/tmp/s3-init-ready")
+        ready.unlink(missing_ok=True)
         region = os.environ["S3_REGION"]
         bucket = os.environ["S3_BUCKET"]
         with closing(boto3.client(
@@ -169,6 +179,9 @@ services:
                 except ClientError as create_error:
                     if create_error.response["Error"]["Code"] != "BucketAlreadyOwnedByYou":
                         raise
+        # Compose --wait в профиле infra ждёт healthcheck контейнера.
+        ready.touch()
+        os.execlp("sleep", "sleep", "infinity")
 
   giphy-stub:
     build: ./tools/giphy-stub
