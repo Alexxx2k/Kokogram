@@ -57,6 +57,23 @@ services:
     build: {<<: *service-build, args: {SERVICE: gateway}}
     ports:
       - "${GATEWAY_PORT:-8000}:8000"
+  web:
+    profiles: [full]
+    image: nginx:1.27-alpine
+    depends_on:
+      gateway:
+        condition: service_healthy
+    ports:
+      - "${WEB_PORT:-8080}:80"
+    volumes:
+      - ./web:/usr/share/nginx/html:ro
+      - ./docker/web.nginx.conf:/etc/nginx/conf.d/default.conf:ro
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q --spider http://127.0.0.1/ || exit 1"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 5s
 
   postgres:
     image: postgres:16
