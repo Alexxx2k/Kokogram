@@ -27,6 +27,7 @@ from users.app.adapters.user_repository import SqlAlchemyUserRepository
 from users.app.config import Settings
 from users.app.models import User
 from users.app.ports.avatar_storage import AvatarInspector, AvatarStorage
+from users.app.ports.chats_client import ChatsClient
 from users.app.ports.password_hasher import PasswordHasher
 from users.app.ports.session_repository import SessionRepository
 from users.app.ports.transaction_hooks import TransactionHooks
@@ -149,6 +150,10 @@ def get_url_signer(
 
 def get_avatar_storage(request: Request) -> AvatarStorage:
     return request.app.state.avatar_storage
+
+
+def get_chats_client(request: Request) -> ChatsClient:
+    return request.app.state.chats_client
 
 
 def get_avatar_inspector() -> AvatarInspector:
