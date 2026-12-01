@@ -2,7 +2,6 @@ import sqlalchemy as sa
 
 metadata = sa.MetaData()
 
-# Описания соответствуют 0001_users; схему создают только миграции Alembic.
 users = sa.Table(
     "users",
     metadata,
@@ -36,3 +35,36 @@ sessions = sa.Table(
     ),
 )
 sa.Index("ix_sessions_user_id", sessions.c.user_id)
+
+contacts = sa.Table(
+    "contacts",
+    metadata,
+    sa.Column("owner_id", sa.Uuid(), nullable=False),
+    sa.Column("contact_id", sa.Uuid(), nullable=False),
+    sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
+    sa.PrimaryKeyConstraint("owner_id", "contact_id", name="pk_contacts"),
+    sa.ForeignKeyConstraint(
+        ["owner_id"], ["users.id"], name="fk_contacts_owner_id_users", ondelete="CASCADE"
+    ),
+    sa.ForeignKeyConstraint(
+        ["contact_id"], ["users.id"], name="fk_contacts_contact_id_users", ondelete="CASCADE"
+    ),
+    sa.CheckConstraint("owner_id <> contact_id", name="ck_contacts_not_self"),
+)
+
+blocks = sa.Table(
+    "blocks",
+    metadata,
+    sa.Column("blocker_id", sa.Uuid(), nullable=False),
+    sa.Column("blocked_id", sa.Uuid(), nullable=False),
+    sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
+    sa.PrimaryKeyConstraint("blocker_id", "blocked_id", name="pk_blocks"),
+    sa.ForeignKeyConstraint(
+        ["blocker_id"], ["users.id"], name="fk_blocks_blocker_id_users", ondelete="CASCADE"
+    ),
+    sa.ForeignKeyConstraint(
+        ["blocked_id"], ["users.id"], name="fk_blocks_blocked_id_users", ondelete="CASCADE"
+    ),
+    sa.CheckConstraint("blocker_id <> blocked_id", name="ck_blocks_not_self"),
+)
+sa.Index("ix_blocks_blocked_id", blocks.c.blocked_id)
