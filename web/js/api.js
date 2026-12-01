@@ -86,7 +86,7 @@ export function setUnauthorizedHandler(callback) {
   unauthorizedHandler = callback;
 }
 
-function notifyUnauthorized() {
+export function notifyUnauthorized() {
   clearSession();
   if (typeof unauthorizedHandler === 'function') {
     try {
