@@ -81,3 +81,7 @@ class VerifySessionRequest(BaseModel):
 
 class VerifySessionResponse(BaseModel):
     user_id: UUID
+
+
+class BlockCheckResponse(BaseModel):
+    blocked: bool

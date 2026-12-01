@@ -14,6 +14,7 @@ from users.app.adapters.http_chats_client import HttpChatsClient
 from users.app.adapters.in_memory_chats_client import InMemoryChatsClient
 from users.app.api.auth import router as auth_router
 from users.app.api.avatars import router as avatars_router
+from users.app.api.blocks import router as blocks_router
 from users.app.api.dependencies import get_settings
 from users.app.api.internal import router as internal_router
 from users.app.api.users import router as users_router
@@ -54,6 +55,7 @@ app.include_router(auth_router)
 app.include_router(internal_router)
 app.include_router(users_router)
 app.include_router(avatars_router)
+app.include_router(blocks_router)
 
 
 @app.get("/health")

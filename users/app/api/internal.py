@@ -1,16 +1,24 @@
 from typing import Annotated
+from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query
 from kokogram_shared import UrlSigner
 
-from users.app.api.dependencies import get_profile_service, get_session_service, get_url_signer
+from users.app.api.dependencies import (
+    get_block_service,
+    get_profile_service,
+    get_session_service,
+    get_url_signer,
+)
 from users.app.api.schemas import (
+    BlockCheckResponse,
     UserIdsQuery,
     UserResponse,
     UsersResponse,
     VerifySessionRequest,
     VerifySessionResponse,
 )
+from users.app.services.blocks import BlockService
 from users.app.services.profile import ProfileService
 from users.app.services.sessions import SessionService
 
@@ -34,3 +42,12 @@ async def get_users(
 ) -> UsersResponse:
     users = await service.get_many(query.ids)
     return UsersResponse(items=[UserResponse.from_user(user, signer) for user in users])
+
+
+@router.get("/blocks/check", response_model=BlockCheckResponse)
+async def check_block(
+    user_a: UUID,
+    user_b: UUID,
+    service: Annotated[BlockService, Depends(get_block_service)],
+) -> BlockCheckResponse:
+    return BlockCheckResponse(blocked=await service.is_blocked(user_a, user_b))
