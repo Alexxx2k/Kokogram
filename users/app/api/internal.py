@@ -6,12 +6,14 @@ from kokogram_shared import UrlSigner
 
 from users.app.api.dependencies import (
     get_block_service,
+    get_contact_service,
     get_profile_service,
     get_session_service,
     get_url_signer,
 )
 from users.app.api.schemas import (
     BlockCheckResponse,
+    ContactCheckResponse,
     UserIdsQuery,
     UserResponse,
     UsersResponse,
@@ -19,6 +21,7 @@ from users.app.api.schemas import (
     VerifySessionResponse,
 )
 from users.app.services.blocks import BlockService
+from users.app.services.contacts import ContactService
 from users.app.services.profile import ProfileService
 from users.app.services.sessions import SessionService
 
@@ -51,3 +54,13 @@ async def check_block(
     service: Annotated[BlockService, Depends(get_block_service)],
 ) -> BlockCheckResponse:
     return BlockCheckResponse(blocked=await service.is_blocked(user_a, user_b))
+
+
+@router.get("/contacts/check", response_model=ContactCheckResponse)
+async def check_contact(
+    owner_id: UUID,
+    user_id: UUID,
+    service: Annotated[ContactService, Depends(get_contact_service)],
+) -> ContactCheckResponse:
+    user_exists, is_contact = await service.check(owner_id, user_id)
+    return ContactCheckResponse(user_exists=user_exists, is_contact=is_contact)

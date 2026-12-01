@@ -21,6 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from users.app.adapters.avatar_inspector import PillowAvatarInspector
 from users.app.adapters.block_repository import SqlAlchemyBlockRepository
+from users.app.adapters.contact_repository import SqlAlchemyContactRepository
 from users.app.adapters.database import TransactionCallbacks, translate_database_errors
 from users.app.adapters.password_hasher import BcryptPasswordHasher
 from users.app.adapters.session_repository import SqlAlchemySessionRepository
@@ -30,6 +31,7 @@ from users.app.models import User
 from users.app.ports.avatar_storage import AvatarInspector, AvatarStorage
 from users.app.ports.block_repository import BlockRepository
 from users.app.ports.chats_client import ChatsClient
+from users.app.ports.contact_repository import ContactRepository
 from users.app.ports.password_hasher import PasswordHasher
 from users.app.ports.session_repository import SessionRepository
 from users.app.ports.transaction_hooks import TransactionHooks
@@ -37,6 +39,7 @@ from users.app.ports.user_repository import UserRepository
 from users.app.services.auth import AuthService
 from users.app.services.avatars import AvatarService
 from users.app.services.blocks import BlockService
+from users.app.services.contacts import ContactService
 from users.app.services.profile import ProfileService
 from users.app.services.sessions import SessionService
 
@@ -77,6 +80,12 @@ def get_block_repository(
     session: Annotated[AsyncSession, Depends(get_database_session, scope="function")],
 ) -> BlockRepository:
     return SqlAlchemyBlockRepository(session)
+
+
+def get_contact_repository(
+    session: Annotated[AsyncSession, Depends(get_database_session, scope="function")],
+) -> ContactRepository:
+    return SqlAlchemyContactRepository(session)
 
 
 def get_clock() -> Clock:
@@ -171,6 +180,15 @@ def get_avatar_storage(request: Request) -> AvatarStorage:
 
 def get_chats_client(request: Request) -> ChatsClient:
     return request.app.state.chats_client
+
+
+def get_contact_service(
+    contacts: Annotated[ContactRepository, Depends(get_contact_repository)],
+    users: Annotated[UserRepository, Depends(get_user_repository)],
+    chats: Annotated[ChatsClient, Depends(get_chats_client)],
+    clock: Annotated[Clock, Depends(get_clock)],
+) -> ContactService:
+    return ContactService(contacts, users, chats, clock)
 
 
 def get_avatar_inspector() -> AvatarInspector:
