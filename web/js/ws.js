@@ -17,6 +17,7 @@ export const WS_CLOSE_UNAUTHORIZED = 4401;
 export const HEARTBEAT_INTERVAL_MS = 25_000;
 export const BASE_RECONNECT_DELAY_MS = 1_000;
 export const MAX_RECONNECT_DELAY_MS = 30_000;
+export const STABLE_CONNECTION_MS = 4_000;
 
 export const WS_EVENT_TYPES = Object.freeze([
   'status_snapshot',
@@ -69,6 +70,7 @@ export class WsClient {
    * @param {number} [options.heartbeatIntervalMs]
    * @param {number} [options.baseReconnectDelayMs]
    * @param {number} [options.maxReconnectDelayMs]
+   * @param {number} [options.stableConnectionMs]
    */
   constructor(options = {}) {
     this._WebSocketImpl = options.WebSocketImpl || null;
@@ -78,6 +80,7 @@ export class WsClient {
     this._heartbeatIntervalMs = options.heartbeatIntervalMs ?? HEARTBEAT_INTERVAL_MS;
     this._baseReconnectDelayMs = options.baseReconnectDelayMs ?? BASE_RECONNECT_DELAY_MS;
     this._maxReconnectDelayMs = options.maxReconnectDelayMs ?? MAX_RECONNECT_DELAY_MS;
+    this._stableConnectionMs = options.stableConnectionMs ?? STABLE_CONNECTION_MS;
 
     this._ws = null;
     this._token = null;
@@ -85,6 +88,7 @@ export class WsClient {
     this._reconnectAttempts = 0;
     this._reconnectTimer = null;
     this._heartbeatTimer = null;
+    this._stableTimer = null;
     this._lastPongAt = null;
 
     this._subscribedUserIds = new Set();
@@ -142,6 +146,7 @@ export class WsClient {
     this._lastPongAt = null;
     this._subscribedUserIds.clear();
     this._clearReconnectTimer();
+    this._clearStableTimer();
     this._stopHeartbeat();
     this._closeActiveSocket();
   }
@@ -236,7 +241,7 @@ export class WsClient {
 
     socket.onopen = () => {
       if (this._ws !== socket) return;
-      this._reconnectAttempts = 0;
+      this._startStableTimer(socket);
       this._startHeartbeat();
 
       if (this._subscribedUserIds.size > 0) {
@@ -260,6 +265,7 @@ export class WsClient {
     socket.onclose = (event) => {
       if (this._ws !== socket) return;
       this._ws = null;
+      this._clearStableTimer();
       this._stopHeartbeat();
 
       if (this._manualDisconnect) {
@@ -282,6 +288,7 @@ export class WsClient {
   }
 
   _closeActiveSocket() {
+    this._clearStableTimer();
     const socket = this._ws;
     if (!socket) return;
     this._ws = null;
@@ -295,6 +302,22 @@ export class WsClient {
       }
     } catch {
       // Ignore close errors on already-closed sockets
+    }
+  }
+
+  _startStableTimer(socket) {
+    this._clearStableTimer();
+    this._stableTimer = setTimeout(() => {
+      this._stableTimer = null;
+      if (this._ws !== socket || !this.isConnected()) return;
+      this._reconnectAttempts = 0;
+    }, this._stableConnectionMs);
+  }
+
+  _clearStableTimer() {
+    if (this._stableTimer !== null) {
+      clearTimeout(this._stableTimer);
+      this._stableTimer = null;
     }
   }
 
@@ -360,6 +383,11 @@ export class WsClient {
 
     if (!msg || typeof msg !== 'object' || typeof msg.type !== 'string' || !msg.type) {
       return;
+    }
+
+    if (msg.type !== 'error') {
+      this._clearStableTimer();
+      this._reconnectAttempts = 0;
     }
 
     const payload = msg.payload && typeof msg.payload === 'object' ? msg.payload : {};
