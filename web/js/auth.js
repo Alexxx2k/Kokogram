@@ -18,6 +18,7 @@ import {
   setToken,
   setUnauthorizedHandler,
 } from './api.js';
+import { wsClient } from './ws.js';
 
 export class AutoLoginError extends Error {
   constructor(cause, user, loginIdentifier) {
@@ -33,12 +34,26 @@ class AuthService {
   constructor() {
     this._listeners = new Set();
     this._initUnauthorizedHandling();
+    this._syncWebSocket(this.isAuthenticated());
   }
 
   _initUnauthorizedHandling() {
     setUnauthorizedHandler(() => {
       this._notify(null, false);
     });
+  }
+
+  _syncWebSocket(isAuth) {
+    try {
+      const token = getToken();
+      if (isAuth && token) {
+        wsClient.connect(token);
+      } else {
+        wsClient.disconnect();
+      }
+    } catch (err) {
+      console.warn('[AuthService] WebSocket sync failed:', err);
+    }
   }
 
   /**
@@ -90,6 +105,7 @@ class AuthService {
         console.error('[AuthService] Listener error:', err);
       }
     }
+    this._syncWebSocket(isAuth);
   }
 
   /**
