@@ -44,11 +44,15 @@ class AuthService {
   }
 
   _syncWebSocket(isAuth) {
-    const token = getToken();
-    if (isAuth && token) {
-      wsClient.connect(token);
-    } else {
-      wsClient.disconnect();
+    try {
+      const token = getToken();
+      if (isAuth && token) {
+        wsClient.connect(token);
+      } else {
+        wsClient.disconnect();
+      }
+    } catch (err) {
+      console.warn('[AuthService] WebSocket sync failed:', err);
     }
   }
 
@@ -94,7 +98,6 @@ class AuthService {
   }
 
   _notify(user, isAuth) {
-    this._syncWebSocket(isAuth);
     for (const listener of this._listeners) {
       try {
         listener(user, isAuth);
@@ -102,6 +105,7 @@ class AuthService {
         console.error('[AuthService] Listener error:', err);
       }
     }
+    this._syncWebSocket(isAuth);
   }
 
   /**

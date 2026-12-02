@@ -235,8 +235,19 @@ export class WsClient {
       return;
     }
 
-    const url = this._buildUrl(this._token);
-    const socket = new WsCtor(url);
+    let socket;
+    try {
+      const url = this._buildUrl(this._token);
+      socket = new WsCtor(url);
+    } catch (err) {
+      this._ws = null;
+      console.warn('[WS] Failed to create WebSocket:', err);
+      if (err?.name !== 'SecurityError' && err?.name !== 'SyntaxError') {
+        this._scheduleReconnect();
+      }
+      return;
+    }
+
     this._ws = socket;
 
     socket.onopen = () => {
