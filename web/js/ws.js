@@ -15,6 +15,7 @@ import { isMockEnabled, notifyUnauthorized } from './api.js';
 
 export const WS_CLOSE_UNAUTHORIZED = 4401;
 export const HEARTBEAT_INTERVAL_MS = 25_000;
+export const PONG_TIMEOUT_MS = 75_000;
 export const BASE_RECONNECT_DELAY_MS = 1_000;
 export const MAX_RECONNECT_DELAY_MS = 30_000;
 export const STABLE_CONNECTION_MS = 4_000;
@@ -68,6 +69,7 @@ export class WsClient {
    * @param {function(): void} [options.onUnauthorized]
    * @param {function(string): string} [options.buildUrl]
    * @param {number} [options.heartbeatIntervalMs]
+   * @param {number} [options.pongTimeoutMs]
    * @param {number} [options.baseReconnectDelayMs]
    * @param {number} [options.maxReconnectDelayMs]
    * @param {number} [options.stableConnectionMs]
@@ -78,6 +80,7 @@ export class WsClient {
     this._onUnauthorized = options.onUnauthorized || notifyUnauthorized;
     this._buildUrl = options.buildUrl || buildDefaultWsUrl;
     this._heartbeatIntervalMs = options.heartbeatIntervalMs ?? HEARTBEAT_INTERVAL_MS;
+    this._pongTimeoutMs = options.pongTimeoutMs ?? this._heartbeatIntervalMs * 3;
     this._baseReconnectDelayMs = options.baseReconnectDelayMs ?? BASE_RECONNECT_DELAY_MS;
     this._maxReconnectDelayMs = options.maxReconnectDelayMs ?? MAX_RECONNECT_DELAY_MS;
     this._stableConnectionMs = options.stableConnectionMs ?? STABLE_CONNECTION_MS;
@@ -252,6 +255,7 @@ export class WsClient {
 
     socket.onopen = () => {
       if (this._ws !== socket) return;
+      this._lastPongAt = Date.now();
       this._startStableTimer(socket);
       this._startHeartbeat();
 
@@ -276,6 +280,7 @@ export class WsClient {
     socket.onclose = (event) => {
       if (this._ws !== socket) return;
       this._ws = null;
+      this._lastPongAt = null;
       this._clearStableTimer();
       this._stopHeartbeat();
 
@@ -300,6 +305,7 @@ export class WsClient {
 
   _closeActiveSocket() {
     this._clearStableTimer();
+    this._lastPongAt = null;
     const socket = this._ws;
     if (!socket) return;
     this._ws = null;
@@ -336,6 +342,12 @@ export class WsClient {
     this._stopHeartbeat();
     this._heartbeatTimer = setInterval(() => {
       if (!this.isConnected()) return;
+      if (this._lastPongAt !== null && Date.now() - this._lastPongAt > this._pongTimeoutMs) {
+        this._stopHeartbeat();
+        this._closeActiveSocket();
+        this._scheduleReconnect();
+        return;
+      }
       this._send({ type: 'ping', payload: {} });
     }, this._heartbeatIntervalMs);
   }
