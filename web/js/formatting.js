@@ -458,19 +458,23 @@ export function recalculateEntitiesOnTextChange(oldText, newText, entities, newC
 
   let prefix = 0;
   const minLen = Math.min(prevChars.length, nextChars.length);
-  const maxPrefix = Number.isFinite(newCursorOffset)
-    ? Math.max(0, Math.min(Math.trunc(newCursorOffset), minLen))
-    : minLen;
+  const cursor = Number.isFinite(newCursorOffset)
+    ? Math.max(0, Math.min(Math.trunc(newCursorOffset), nextChars.length))
+    : null;
+  const insertedDelta = Math.max(0, nextChars.length - prevChars.length);
+  const maxPrefix =
+    cursor !== null ? Math.max(0, Math.min(cursor - insertedDelta, minLen)) : minLen;
 
   while (prefix < maxPrefix && prevChars[prefix] === nextChars[prefix]) {
     prefix += 1;
   }
 
+  const minNextEnd = cursor !== null ? Math.max(prefix, cursor) : prefix;
   let prevEnd = prevChars.length;
   let nextEnd = nextChars.length;
   while (
     prevEnd > prefix &&
-    nextEnd > prefix &&
+    nextEnd > minNextEnd &&
     prevChars[prevEnd - 1] === nextChars[nextEnd - 1]
   ) {
     prevEnd -= 1;
