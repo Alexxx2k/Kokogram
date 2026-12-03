@@ -384,6 +384,72 @@
     </div>
   </div>
 
+  <!-- Modal: Контакты и чёрный список (F_Cont_1–4, F_Block_4–7) -->
+  <div id="modal-contacts" class="modal-backdrop" aria-hidden="true" role="dialog" aria-modal="true" aria-labelledby="modal-contacts-title">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h2 id="modal-contacts-title" class="modal-title">КОНТАКТЫ И ЧЁРНЫЙ СПИСОК</h2>
+        <button type="button" id="btn-close-contacts" class="modal-close-btn" aria-label="Закрыть">×</button>
+      </div>
+
+      <div id="contacts-alert" class="form-alert" role="alert"></div>
+
+      <div class="contacts-section-header">
+        <span class="contacts-section-title">МОИ КОНТАКТЫ</span>
+        <span id="contacts-counter" class="contacts-counter">0 / 50</span>
+      </div>
+      <div id="contacts-list" class="contacts-list"></div>
+
+      <hr class="contacts-divider">
+
+      <div class="contacts-section-header">
+        <span class="contacts-section-title is-danger">ЧЁРНЫЙ СПИСОК:</span>
+      </div>
+      <div id="blocks-list" class="contacts-list"></div>
+    </div>
+  </div>
+
+  <!-- Modal: Профиль другого пользователя (F_Cont_1, F_Block_1–7, F_Chat_17) -->
+  <div id="modal-user-profile" class="modal-backdrop" aria-hidden="true" role="dialog" aria-modal="true" aria-labelledby="modal-user-profile-title">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h2 id="modal-user-profile-title" class="modal-title">ПРОФИЛЬ ПОЛЬЗОВАТЕЛЯ</h2>
+        <button type="button" id="btn-close-user-profile" class="modal-close-btn" aria-label="Закрыть">×</button>
+      </div>
+
+      <div id="user-profile-alert" class="form-alert" role="alert"></div>
+
+      <div class="user-profile-hero">
+        <div id="user-profile-avatar" class="avatar-box avatar-lg is-pink">
+          <span class="avatar-content"></span>
+          <span id="user-profile-dot" class="presence-dot"></span>
+        </div>
+        <div id="user-profile-username" class="user-profile-username"></div>
+        <div class="user-profile-presence">
+          <span id="user-profile-online-dot" class="inline-dot"></span>
+          <span id="user-profile-online-text" class="status-label-offline">Offline</span>
+        </div>
+      </div>
+
+      <div class="user-profile-details">
+        <div class="user-profile-detail-row">
+          <span class="user-profile-detail-label">Username</span>
+          <span id="user-profile-detail-username" class="user-profile-detail-value"></span>
+        </div>
+        <div class="user-profile-detail-row">
+          <span class="user-profile-detail-label">Статус (Bio)</span>
+          <span id="user-profile-detail-status" class="user-profile-detail-value"></span>
+        </div>
+      </div>
+
+      <div class="user-profile-actions">
+        <button type="button" id="btn-user-profile-chat" class="btn btn-cyan btn-sm">ЧАТ</button>
+        <button type="button" id="btn-user-profile-contact" class="btn btn-cyan btn-sm">+ КОНТАКТ</button>
+        <button type="button" id="btn-user-profile-block" class="btn btn-red btn-sm">БЛОК</button>
+      </div>
+    </div>
+  </div>
+
   <!-- Toast notifications -->
   <div id="app-toast" class="app-toast" role="status" aria-live="polite"></div>
 

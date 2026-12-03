@@ -89,6 +89,29 @@ export function initAppView() {
   const errGroupTitle = document.getElementById('err-group-title');
   const btnSubmitCreateGroup = document.getElementById('btn-submit-create-group');
 
+  // Contacts & Blacklist modal (F_Cont_1–4, F_Block_4–7)
+  const modalContacts = document.getElementById('modal-contacts');
+  const btnCloseContacts = document.getElementById('btn-close-contacts');
+  const contactsAlert = document.getElementById('contacts-alert');
+  const contactsCounter = document.getElementById('contacts-counter');
+  const contactsListEl = document.getElementById('contacts-list');
+  const blocksListEl = document.getElementById('blocks-list');
+
+  // Other User Profile modal
+  const modalUserProfile = document.getElementById('modal-user-profile');
+  const btnCloseUserProfile = document.getElementById('btn-close-user-profile');
+  const userProfileAlert = document.getElementById('user-profile-alert');
+  const userProfileAvatar = document.getElementById('user-profile-avatar');
+  const userProfileDot = document.getElementById('user-profile-dot');
+  const userProfileUsername = document.getElementById('user-profile-username');
+  const userProfileOnlineDot = document.getElementById('user-profile-online-dot');
+  const userProfileOnlineText = document.getElementById('user-profile-online-text');
+  const userProfileDetailUsername = document.getElementById('user-profile-detail-username');
+  const userProfileDetailStatus = document.getElementById('user-profile-detail-status');
+  const btnUserProfileChat = document.getElementById('btn-user-profile-chat');
+  const btnUserProfileContact = document.getElementById('btn-user-profile-contact');
+  const btnUserProfileBlock = document.getElementById('btn-user-profile-block');
+
   const state = {
     isActive: false,
     sessionEpoch: 0,
@@ -97,6 +120,15 @@ export function initAppView() {
     chatsLoading: false,
     chatsError: null,
     activeChatId: null,
+    contacts: [],
+    contactIds: new Set(),
+    contactsLoaded: false,
+    contactsLoading: false,
+    blocks: [],
+    blockedIds: new Set(),
+    blocksLoaded: false,
+    blocksLoading: false,
+    viewedUserProfile: null,
     searchQuery: '',
     searchResultUser: null,
     onlineStatuses: new Map(),
@@ -126,7 +158,7 @@ export function initAppView() {
     }, 3600);
   }
 
-  const modals = [modalMyProfile, modalCreateGroup].filter(Boolean);
+  const modals = [modalMyProfile, modalCreateGroup, modalContacts, modalUserProfile].filter(Boolean);
 
   function openModal(modalEl) {
     if (!modalEl) return;
@@ -139,8 +171,12 @@ export function initAppView() {
 
   function closeModal(modalEl) {
     if (!modalEl) return;
+    const wasOpen = modalEl.classList.contains('is-open');
     modalEl.classList.remove('is-open');
     modalEl.setAttribute('aria-hidden', 'true');
+    if (wasOpen && modalEl === modalUserProfile) {
+      state.viewedUserProfile = null;
+    }
   }
 
   function closeAllModals() {
@@ -306,6 +342,7 @@ export function initAppView() {
 
     const online = isUserOnline(user.id);
     const isSelf = state.currentUser && user.id === state.currentUser.id;
+    const isContact = state.contactIds.has(user.id);
 
     const searchAvatarInner = searchResultAvatar?.querySelector('.avatar-content');
     renderAvatar(searchAvatarInner, {
@@ -331,10 +368,209 @@ export function initAppView() {
       btnSearchChat.disabled = Boolean(isSelf);
     }
     if (btnSearchAddContact) {
-      btnSearchAddContact.disabled = Boolean(isSelf);
+      btnSearchAddContact.disabled = Boolean(isSelf || isContact);
+      btnSearchAddContact.textContent = isContact ? 'В контактах' : '+Контакт';
     }
 
     searchResultCard.classList.add('is-visible');
+  }
+
+  function renderContactsModal() {
+    if (contactsCounter) {
+      const count = state.contacts.length;
+      contactsCounter.textContent = `${count} / 50`;
+      contactsCounter.classList.toggle('is-full', count >= 50);
+    }
+
+    if (contactsListEl) {
+      contactsListEl.textContent = '';
+      if (state.contactsLoading && !state.contactsLoaded) {
+        const loadingEl = document.createElement('div');
+        loadingEl.className = 'contacts-empty';
+        loadingEl.textContent = 'Загрузка контактов...';
+        contactsListEl.appendChild(loadingEl);
+      } else if (state.contacts.length === 0) {
+        const emptyEl = document.createElement('div');
+        emptyEl.className = 'contacts-empty';
+        emptyEl.textContent = 'Список контактов пуст. Найдите пользователя по username, чтобы добавить его.';
+        contactsListEl.appendChild(emptyEl);
+      } else {
+        for (const contact of state.contacts) {
+          const online = isUserOnline(contact.id);
+          const row = document.createElement('div');
+          row.className = 'contact-row';
+
+          const userBtn = document.createElement('button');
+          userBtn.type = 'button';
+          userBtn.className = 'contact-row-user';
+          userBtn.addEventListener('click', () => openUserProfileModal(contact));
+
+          const avatarBox = document.createElement('div');
+          avatarBox.className = 'avatar-box';
+          const avatarInner = document.createElement('span');
+          avatarInner.className = 'avatar-content';
+          renderAvatar(avatarInner, {
+            avatarUrl: contact.avatar_url,
+            name: contact.username,
+            isGroup: false,
+          });
+          const dot = document.createElement('span');
+          dot.className = online ? 'presence-dot is-online' : 'presence-dot';
+          avatarBox.appendChild(avatarInner);
+          avatarBox.appendChild(dot);
+
+          const meta = document.createElement('div');
+          meta.className = 'contact-row-meta';
+          const nameEl = document.createElement('div');
+          nameEl.className = 'contact-row-name';
+          nameEl.textContent = `@${contact.username}`;
+          const subEl = document.createElement('div');
+          subEl.className = 'contact-row-sub';
+          const inlineDot = document.createElement('span');
+          inlineDot.className = online ? 'inline-dot is-online' : 'inline-dot';
+          const statusLbl = document.createElement('span');
+          statusLbl.className = online ? 'status-label-online' : 'status-label-offline';
+          statusLbl.textContent = online ? 'Online' : 'Offline';
+          subEl.appendChild(inlineDot);
+          subEl.appendChild(statusLbl);
+
+          meta.appendChild(nameEl);
+          meta.appendChild(subEl);
+          userBtn.appendChild(avatarBox);
+          userBtn.appendChild(meta);
+
+          const chatBtn = document.createElement('button');
+          chatBtn.type = 'button';
+          chatBtn.className = 'btn btn-cyan btn-sm';
+          chatBtn.textContent = 'ЧАТ';
+          chatBtn.addEventListener('click', async () => {
+            chatBtn.disabled = true;
+            try {
+              await openPersonalChat(contact.id, { closeModalsOnSuccess: true });
+            } finally {
+              chatBtn.disabled = false;
+            }
+          });
+
+          row.appendChild(userBtn);
+          row.appendChild(chatBtn);
+          contactsListEl.appendChild(row);
+        }
+      }
+    }
+
+    if (blocksListEl) {
+      blocksListEl.textContent = '';
+      if (state.blocksLoading && !state.blocksLoaded) {
+        const loadingEl = document.createElement('div');
+        loadingEl.className = 'contacts-empty';
+        loadingEl.textContent = 'Загрузка чёрного списка...';
+        blocksListEl.appendChild(loadingEl);
+      } else if (state.blocks.length === 0) {
+        const emptyEl = document.createElement('div');
+        emptyEl.className = 'contacts-empty';
+        emptyEl.textContent = 'Заблокированных пользователей нет';
+        blocksListEl.appendChild(emptyEl);
+      } else {
+        for (const blocked of state.blocks) {
+          const row = document.createElement('div');
+          row.className = 'contact-row';
+
+          const userBtn = document.createElement('button');
+          userBtn.type = 'button';
+          userBtn.className = 'contact-row-user';
+          userBtn.addEventListener('click', () => openUserProfileModal(blocked));
+
+          const avatarBox = document.createElement('div');
+          avatarBox.className = 'avatar-box is-pink';
+          const avatarInner = document.createElement('span');
+          avatarInner.className = 'avatar-content';
+          renderAvatar(avatarInner, {
+            avatarUrl: blocked.avatar_url,
+            name: blocked.username,
+            isGroup: false,
+          });
+          avatarBox.appendChild(avatarInner);
+
+          const meta = document.createElement('div');
+          meta.className = 'contact-row-meta';
+          const nameEl = document.createElement('div');
+          nameEl.className = 'contact-row-name';
+          nameEl.textContent = `@${blocked.username}`;
+          meta.appendChild(nameEl);
+
+          userBtn.appendChild(avatarBox);
+          userBtn.appendChild(meta);
+
+          const unblockBtn = document.createElement('button');
+          unblockBtn.type = 'button';
+          unblockBtn.className = 'btn btn-cyan btn-sm';
+          unblockBtn.textContent = 'РАЗБЛОКИРОВАТЬ';
+          unblockBtn.addEventListener('click', async () => {
+            unblockBtn.disabled = true;
+            try {
+              await unblockUser(blocked.id);
+            } finally {
+              unblockBtn.disabled = false;
+            }
+          });
+
+          row.appendChild(userBtn);
+          row.appendChild(unblockBtn);
+          blocksListEl.appendChild(row);
+        }
+      }
+    }
+  }
+
+  function renderUserProfileModal() {
+    const user = state.viewedUserProfile;
+    if (!user) return;
+
+    const online = isUserOnline(user.id);
+    const isSelf = state.currentUser && user.id === state.currentUser.id;
+    const isContact = state.contactIds.has(user.id);
+    const isBlocked = state.blockedIds.has(user.id);
+
+    const avatarInner = userProfileAvatar?.querySelector('.avatar-content');
+    renderAvatar(avatarInner, {
+      avatarUrl: user.avatar_url,
+      name: user.username,
+      isGroup: false,
+    });
+    if (userProfileDot) {
+      userProfileDot.classList.toggle('is-online', online);
+    }
+    if (userProfileUsername) {
+      userProfileUsername.textContent = `@${user.username || ''}`;
+    }
+    if (userProfileOnlineDot) {
+      userProfileOnlineDot.classList.toggle('is-online', online);
+    }
+    if (userProfileOnlineText) {
+      userProfileOnlineText.textContent = online ? 'ONLINE' : 'OFFLINE';
+      userProfileOnlineText.classList.toggle('status-label-online', online);
+      userProfileOnlineText.classList.toggle('status-label-offline', !online);
+    }
+    if (userProfileDetailUsername) {
+      userProfileDetailUsername.textContent = `@${user.username || ''}`;
+    }
+    if (userProfileDetailStatus) {
+      userProfileDetailStatus.textContent = user.status || 'Статус не указан';
+    }
+
+    if (btnUserProfileChat) {
+      btnUserProfileChat.disabled = Boolean(isSelf);
+    }
+    if (btnUserProfileContact) {
+      btnUserProfileContact.style.display = isContact ? 'none' : '';
+      btnUserProfileContact.disabled = Boolean(isSelf || isContact);
+    }
+    if (btnUserProfileBlock) {
+      btnUserProfileBlock.disabled = Boolean(isSelf);
+      btnUserProfileBlock.textContent = isBlocked ? 'РАЗБЛОКИРОВАТЬ' : 'БЛОК';
+      btnUserProfileBlock.className = isBlocked ? 'btn btn-yellow btn-sm' : 'btn btn-red btn-sm';
+    }
   }
 
   function renderChatList() {
@@ -566,13 +802,194 @@ export function initAppView() {
     renderActiveChat();
   }
 
-  async function openPersonalChat(userId) {
+  async function loadContactsAndBlocks({ silent = false } = {}) {
+    if (!state.isActive) return;
+    const epoch = state.sessionEpoch;
+    state.contactsLoading = true;
+    state.blocksLoading = true;
+
+    if (!silent && contactsAlert) {
+      contactsAlert.textContent = '';
+      contactsAlert.classList.remove('is-visible');
+    }
+    if (!silent) {
+      renderContactsModal();
+    }
+
+    const [contactsRes, blocksRes] = await Promise.allSettled([
+      api.get('/contacts'),
+      api.get('/blocks'),
+    ]);
+
+    if (!state.isActive || epoch !== state.sessionEpoch) return;
+
+    state.contactsLoading = false;
+    state.blocksLoading = false;
+    const errors = [];
+
+    if (contactsRes.status === 'fulfilled') {
+      const items = Array.isArray(contactsRes.value?.items) ? contactsRes.value.items : [];
+      state.contacts = items;
+      state.contactIds = new Set(items.map((u) => u.id));
+      state.contactsLoaded = true;
+    } else {
+      errors.push(formatApiError(contactsRes.reason, 'Не удалось загрузить контакты'));
+    }
+
+    if (blocksRes.status === 'fulfilled') {
+      const items = Array.isArray(blocksRes.value?.items) ? blocksRes.value.items : [];
+      state.blocks = items;
+      state.blockedIds = new Set(items.map((u) => u.id));
+      state.blocksLoaded = true;
+    } else {
+      errors.push(formatApiError(blocksRes.reason, 'Не удалось загрузить чёрный список'));
+    }
+
+    if (!silent && errors.length > 0 && contactsAlert) {
+      contactsAlert.textContent = errors.join('\n');
+      contactsAlert.classList.add('is-visible');
+    }
+
+    renderSearchResult();
+    renderContactsModal();
+    renderUserProfileModal();
+  }
+
+  async function openContactsModal() {
+    openModal(modalContacts);
+    await loadContactsAndBlocks({ silent: false });
+  }
+
+  async function openUserProfileModal(userOrId) {
+    const initialUser = typeof userOrId === 'string' ? { id: userOrId, username: '...' } : userOrId;
+    if (!initialUser?.id) return;
+
+    if (userProfileAlert) {
+      userProfileAlert.textContent = '';
+      userProfileAlert.classList.remove('is-visible');
+    }
+
+    state.viewedUserProfile = initialUser;
+    renderUserProfileModal();
+    openModal(modalUserProfile);
+
+    const epoch = state.sessionEpoch;
+    const targetId = initialUser.id;
+
+    try {
+      const tasks = [api.get(`/users/${encodeURIComponent(targetId)}`)];
+      if (!state.contactsLoaded || !state.blocksLoaded) {
+        tasks.push(loadContactsAndBlocks({ silent: true }));
+      }
+      const [freshUser] = await Promise.all(tasks);
+      if (!state.isActive || epoch !== state.sessionEpoch) return;
+      if (state.viewedUserProfile?.id !== targetId) return;
+
+      state.viewedUserProfile = freshUser;
+      renderUserProfileModal();
+    } catch (err) {
+      if (!state.isActive || epoch !== state.sessionEpoch) return;
+      if (state.viewedUserProfile?.id !== targetId) return;
+      if (userProfileAlert) {
+        userProfileAlert.textContent = formatApiError(err, 'Не удалось загрузить профиль пользователя');
+        userProfileAlert.classList.add('is-visible');
+      }
+    }
+  }
+
+  async function addContact(userId) {
+    if (!userId) return;
+    try {
+      const addedUser = await api.post('/contacts', { user_id: userId });
+      if (!state.isActive) return;
+
+      if (!state.contactIds.has(addedUser.id)) {
+        state.contacts.push(addedUser);
+        state.contactIds.add(addedUser.id);
+      }
+      state.contactsLoaded = true;
+
+      renderSearchResult();
+      renderContactsModal();
+      renderUserProfileModal();
+
+      // F_Cont_3: adding a contact automatically creates a personal chat on backend
+      loadChats();
+      showToast(`Пользователь @${addedUser.username} добавлен в контакты`);
+    } catch (err) {
+      if (!state.isActive) return;
+      let msg = formatApiError(err, 'Не удалось добавить в контакты');
+      if (err instanceof ApiError) {
+        if (err.code === 'contact_limit_reached') {
+          msg = 'Ошибка 409 (contact_limit_reached): В списке контактов уже 50 пользователей';
+        } else if (err.code === 'service_unavailable') {
+          msg = 'Ошибка 503 (service_unavailable): Сервис чатов недоступен, контакт не сохранён';
+        } else if (err.code === 'validation_error') {
+          msg = 'Нельзя добавить самого себя в контакты';
+        }
+      }
+      showToast(msg, 'error');
+    }
+  }
+
+  async function blockUser(userId) {
+    if (!userId) return;
+    try {
+      await api.put(`/blocks/${encodeURIComponent(userId)}`);
+      if (!state.isActive) return;
+
+      state.blockedIds.add(userId);
+      if (!state.blocks.some((u) => u.id === userId)) {
+        const knownUser =
+          (state.viewedUserProfile?.id === userId ? state.viewedUserProfile : null) ||
+          state.contacts.find((u) => u.id === userId) ||
+          (state.searchResultUser?.id === userId ? state.searchResultUser : null) ||
+          state.chats.find((c) => c.peer?.id === userId)?.peer;
+        if (knownUser) {
+          state.blocks.push(knownUser);
+        }
+      }
+      state.blocksLoaded = true;
+
+      // F_Block_6: blocking does not remove from contacts
+      renderUserProfileModal();
+      renderContactsModal();
+      showToast('Пользователь заблокирован');
+    } catch (err) {
+      if (!state.isActive) return;
+      showToast(formatApiError(err, 'Не удалось заблокировать пользователя'), 'error');
+    }
+  }
+
+  async function unblockUser(userId) {
+    if (!userId) return;
+    try {
+      await api.delete(`/blocks/${encodeURIComponent(userId)}`);
+      if (!state.isActive) return;
+
+      state.blockedIds.delete(userId);
+      state.blocks = state.blocks.filter((u) => u.id !== userId);
+      state.blocksLoaded = true;
+
+      renderUserProfileModal();
+      renderContactsModal();
+      showToast('Пользователь разблокирован');
+    } catch (err) {
+      if (!state.isActive) return;
+      showToast(formatApiError(err, 'Не удалось разблокировать пользователя'), 'error');
+    }
+  }
+
+  async function openPersonalChat(userId, { closeModalsOnSuccess = false } = {}) {
     if (!userId) return;
     try {
       if (btnSearchChat) btnSearchChat.disabled = true;
       const chat = await api.post('/chats/personal', { user_id: userId });
       if (!state.isActive) return;
       upsertChat(chat, { select: true });
+      if (closeModalsOnSuccess) {
+        closeAllModals();
+      }
     } catch (err) {
       showToast(formatApiError(err, 'Не удалось открыть личный чат'), 'error');
     } finally {
@@ -884,15 +1301,21 @@ export function initAppView() {
   }
 
   if (btnSearchAddContact) {
-    btnSearchAddContact.addEventListener('click', () => {
-      showToast('Добавление в контакты будет доступно на шаге контактов');
+    btnSearchAddContact.addEventListener('click', async () => {
+      if (!state.searchResultUser) return;
+      btnSearchAddContact.disabled = true;
+      try {
+        await addContact(state.searchResultUser.id);
+      } finally {
+        renderSearchResult();
+      }
     });
   }
 
   if (searchResultTrigger) {
     const handleOpenSearchProfile = () => {
       if (state.searchResultUser) {
-        showToast(`Профиль @${state.searchResultUser.username} будет доступен на шаге контактов`);
+        openUserProfileModal(state.searchResultUser);
       }
     };
     searchResultTrigger.addEventListener('click', handleOpenSearchProfile);
@@ -908,14 +1331,55 @@ export function initAppView() {
     btnChatHeaderProfile.addEventListener('click', () => {
       const chat = getActiveChat();
       if (chat?.peer) {
-        showToast(`Профиль @${chat.peer.username} будет доступен на шаге контактов`);
+        openUserProfileModal(chat.peer);
       }
     });
   }
 
   if (btnOpenContacts) {
-    btnOpenContacts.addEventListener('click', () => {
-      showToast('Контакты и чёрный список будут добавлены на следующем шаге');
+    btnOpenContacts.addEventListener('click', openContactsModal);
+  }
+
+  if (btnUserProfileChat) {
+    btnUserProfileChat.addEventListener('click', async () => {
+      const user = state.viewedUserProfile;
+      if (!user) return;
+      btnUserProfileChat.disabled = true;
+      try {
+        await openPersonalChat(user.id, { closeModalsOnSuccess: true });
+      } finally {
+        renderUserProfileModal();
+      }
+    });
+  }
+
+  if (btnUserProfileContact) {
+    btnUserProfileContact.addEventListener('click', async () => {
+      const user = state.viewedUserProfile;
+      if (!user) return;
+      btnUserProfileContact.disabled = true;
+      try {
+        await addContact(user.id);
+      } finally {
+        renderUserProfileModal();
+      }
+    });
+  }
+
+  if (btnUserProfileBlock) {
+    btnUserProfileBlock.addEventListener('click', async () => {
+      const user = state.viewedUserProfile;
+      if (!user) return;
+      btnUserProfileBlock.disabled = true;
+      try {
+        if (state.blockedIds.has(user.id)) {
+          await unblockUser(user.id);
+        } else {
+          await blockUser(user.id);
+        }
+      } finally {
+        renderUserProfileModal();
+      }
     });
   }
 
@@ -976,6 +1440,8 @@ export function initAppView() {
 
   bindModalDismiss(modalMyProfile, btnCloseMyProfile);
   bindModalDismiss(modalCreateGroup, btnCloseCreateGroup, btnCancelCreateGroup);
+  bindModalDismiss(modalContacts, btnCloseContacts);
+  bindModalDismiss(modalUserProfile, btnCloseUserProfile);
 
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
@@ -1012,6 +1478,7 @@ export function initAppView() {
       state.sessionEpoch += 1;
       renderActiveChat();
       loadChats();
+      loadContactsAndBlocks({ silent: true });
     } else {
       renderSearchResult();
       renderChatList();
@@ -1027,6 +1494,15 @@ export function initAppView() {
     state.chatsLoading = false;
     state.chatsError = null;
     state.activeChatId = null;
+    state.contacts = [];
+    state.contactIds.clear();
+    state.contactsLoaded = false;
+    state.contactsLoading = false;
+    state.blocks = [];
+    state.blockedIds.clear();
+    state.blocksLoaded = false;
+    state.blocksLoading = false;
+    state.viewedUserProfile = null;
     state.onlineStatuses.clear();
     clearSearch();
     closeAllModals();
