@@ -23,8 +23,10 @@ from chats.app.config import ChatsConfig
 
 @asynccontextmanager
 async def lifespan(application: FastAPI) -> AsyncGenerator[None, None]:
-    yield
-    await close_app_resources(application)
+    try:
+        yield
+    finally:
+        await close_app_resources(application)
 
 
 def create_app(config: ChatsConfig | None = None) -> FastAPI:

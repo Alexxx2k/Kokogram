@@ -32,6 +32,11 @@ services:
     profiles: [full]
     image: kokogram-chats
     build: {<<: *service-build, args: {SERVICE: chats}}
+    environment:
+      RABBITMQ_URL: ${RABBITMQ_URL:-}
+      RABBITMQ_USER: ${RABBITMQ_USER:-kokogram}
+      RABBITMQ_PASSWORD: ${RABBITMQ_PASSWORD:-kokogram}
+      RABBITMQ_EXCHANGE: ${RABBITMQ_EXCHANGE:-kokogram.events}
   messages:
     profiles: [ full ]
     image: kokogram-messages

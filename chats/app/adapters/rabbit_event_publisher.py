@@ -1,0 +1,70 @@
+import asyncio
+import json
+from datetime import UTC
+
+import aio_pika
+from aio_pika.abc import AbstractChannel, AbstractConnection, AbstractExchange
+from aio_pika.exceptions import AMQPException
+from kokogram_shared.errors import AppError, ErrorCode
+
+from chats.app.domain import ChatEvent
+
+_RABBITMQ_TIMEOUT_SECONDS = 5
+
+
+class RabbitEventPublisher:
+    def __init__(self, url: str, exchange_name: str) -> None:
+        self._url = url
+        self._exchange_name = exchange_name
+        self._connection: AbstractConnection | None = None
+        self._channel: AbstractChannel | None = None
+        self._exchange: AbstractExchange | None = None
+        self._lock = asyncio.Lock()
+
+    async def publish(self, event: ChatEvent) -> None:
+        body = json.dumps(
+            {
+                "event_id": str(event.event_id),
+                "type": event.type,
+                "occurred_at": event.occurred_at.astimezone(UTC).isoformat(),
+                "payload": event.payload,
+            }
+        ).encode("utf-8")
+        message = aio_pika.Message(
+            body=body,
+            content_type="application/json",
+            delivery_mode=aio_pika.DeliveryMode.PERSISTENT,
+        )
+        try:
+            async with asyncio.timeout(_RABBITMQ_TIMEOUT_SECONDS):
+                exchange = await self._get_exchange()
+                await exchange.publish(message, routing_key=event.type, mandatory=False)
+        except (AMQPException, OSError, TimeoutError) as exc:
+            raise AppError(ErrorCode.SERVICE_UNAVAILABLE) from exc
+
+    async def _get_exchange(self) -> AbstractExchange:
+        async with self._lock:
+            if self._connection is None or not self._connection.connected.is_set():
+                self._channel = None
+                self._exchange = None
+                self._connection = await aio_pika.connect(self._url)
+
+            if self._channel is None or self._channel.is_closed:
+                self._exchange = None
+                self._channel = await self._connection.channel()
+
+            if self._exchange is None:
+                self._exchange = await self._channel.declare_exchange(
+                    self._exchange_name, aio_pika.ExchangeType.TOPIC, durable=True
+                )
+            return self._exchange
+
+    async def close(self) -> None:
+        async with self._lock:
+            connection = self._connection
+            self._connection = None
+            self._channel = None
+            self._exchange = None
+            if connection is not None and not connection.is_closed:
+                async with asyncio.timeout(_RABBITMQ_TIMEOUT_SECONDS):
+                    await connection.close()

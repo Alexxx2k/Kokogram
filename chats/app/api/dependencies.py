@@ -24,6 +24,7 @@ from chats.app.adapters.in_memory_repositories import (
 )
 from chats.app.adapters.in_memory_users_client import InMemoryUsersClient
 from chats.app.adapters.noop_event_publisher import NoopEventPublisher
+from chats.app.adapters.rabbit_event_publisher import RabbitEventPublisher
 from chats.app.adapters.recording_event_publisher import RecordingEventPublisher
 from chats.app.adapters.sqlalchemy_repositories import (
     SqlAlchemyChatRepository,
@@ -54,6 +55,7 @@ class _AppResources:
         default_factory=RecordingEventPublisher
     )
     noop_event_publisher: NoopEventPublisher = field(default_factory=NoopEventPublisher)
+    rabbit_event_publisher: RabbitEventPublisher | None = None
     engines: dict[
         tuple[int, str],
         tuple[asyncio.AbstractEventLoop, AsyncEngine, async_sessionmaker[AsyncSession]],
@@ -176,6 +178,14 @@ async def close_app_resources(application: FastAPI) -> None:
 
     current_loop = asyncio.get_running_loop()
 
+    publisher = resources.rabbit_event_publisher
+    resources.rabbit_event_publisher = None
+    if publisher is not None:
+        try:
+            await publisher.close()
+        except Exception:
+            logger.warning("Failed to close RabbitMQ connection", exc_info=True)
+
     engines = list(resources.engines.values())
     resources.engines.clear()
     for stored_loop, engine, _ in engines:
@@ -231,14 +241,20 @@ def get_users_client(
     return HttpUsersClient(base_url=config.users_service_url, client=http_client)
 
 
-def get_event_publisher(
+async def get_event_publisher(
     request: Request,
     config: Annotated[ChatsConfig, Depends(get_chats_config)],
 ) -> EventPublisher:
     resources = get_app_resources(request.app)
     if config.use_recording_event_publisher:
         return resources.recording_event_publisher
-    return resources.noop_event_publisher
+    if config.use_noop_event_publisher:
+        return resources.noop_event_publisher
+    if resources.rabbit_event_publisher is None:
+        resources.rabbit_event_publisher = RabbitEventPublisher(
+            config.rabbitmq_url, config.rabbitmq_exchange
+        )
+    return resources.rabbit_event_publisher
 
 
 def get_chat_service(
