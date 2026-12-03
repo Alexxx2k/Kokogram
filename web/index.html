@@ -274,7 +274,7 @@
     </div>
   </main>
 
-  <!-- Modal: Мой профиль (базовый просмотр + выход; редактирование в Шаге 4) -->
+  <!-- Modal: Мой профиль (F_Prof_1–10) -->
   <div id="modal-my-profile" class="modal-backdrop" aria-hidden="true" role="dialog" aria-modal="true" aria-labelledby="modal-my-profile-title">
     <div class="modal-card">
       <div class="modal-header">
@@ -282,21 +282,67 @@
         <button type="button" id="btn-close-my-profile" class="modal-close-btn" aria-label="Закрыть">×</button>
       </div>
 
+      <div id="my-profile-alert" class="form-alert" role="alert"></div>
+
       <div class="profile-top-row">
         <div id="my-profile-avatar" class="avatar-box avatar-lg is-pink"></div>
-        <div class="profile-meta">
+        <div class="profile-avatar-upload-box">
           <div id="my-profile-username" class="profile-username"></div>
-          <div class="profile-status-badge">
-            <span class="status-dot"></span>
-            <span>ONLINE</span>
+          <input
+            type="file"
+            id="input-my-avatar"
+            accept="image/jpeg,image/png,.jpg,.jpeg,.png"
+            hidden
+          >
+          <div>
+            <button type="button" id="btn-upload-avatar" class="btn btn-cyan btn-sm">
+              ЗАГРУЗИТЬ АВАТАР (JPG/PNG ≤ 5 МБ)
+            </button>
           </div>
-          <div id="my-profile-status-text" style="font-size: 13px; color: var(--text-muted); margin-top: 2px;"></div>
+          <div id="my-profile-avatar-error" class="profile-avatar-error" aria-live="polite"></div>
         </div>
       </div>
 
-      <div class="card-actions" style="justify-content: flex-end;">
-        <button type="button" id="btn-logout" class="btn btn-red">ВЫЙТИ</button>
-      </div>
+      <form id="form-my-profile" novalidate>
+        <div class="form-group">
+          <label for="input-my-username" class="form-label">USERNAME (3–12 СИМВ., ЛАТИНИЦА, ЦИФРЫ, «_») *</label>
+          <input
+            type="text"
+            id="input-my-username"
+            name="username"
+            class="form-input"
+            autocomplete="off"
+            autocorrect="off"
+            autocapitalize="none"
+            spellcheck="false"
+            aria-describedby="err-my-username"
+            required
+          >
+          <div id="err-my-username" class="field-error" aria-live="polite"></div>
+        </div>
+
+        <div class="form-group">
+          <div class="form-label-row">
+            <label for="input-my-status" class="form-label">СТАТУС (ДО 20 СИМВОЛОВ)</label>
+            <span id="my-status-counter" class="char-counter">0 / 20</span>
+          </div>
+          <input
+            type="text"
+            id="input-my-status"
+            name="status"
+            class="form-input"
+            autocomplete="off"
+            placeholder="Статус не указан"
+            aria-describedby="err-my-status"
+          >
+          <div id="err-my-status" class="field-error" aria-live="polite"></div>
+        </div>
+
+        <div class="card-actions">
+          <button type="submit" id="btn-save-my-profile" class="btn btn-cyan">СОХРАНИТЬ</button>
+          <button type="button" id="btn-logout" class="btn btn-red">ВЫЙТИ</button>
+        </div>
+      </form>
     </div>
   </div>
 

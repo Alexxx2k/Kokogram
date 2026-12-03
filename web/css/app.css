@@ -724,6 +724,33 @@ body.is-authenticated > .app-brand {
   color: var(--yellow);
 }
 
+.char-counter.is-over {
+  color: var(--red);
+}
+
+.profile-avatar-upload-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.profile-avatar-hint {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.profile-avatar-error {
+  font-size: 12px;
+  color: var(--red);
+  line-height: 1.35;
+  display: none;
+}
+
+.profile-avatar-error.is-visible {
+  display: block;
+}
+
 .modal-header {
   display: flex;
   align-items: center;

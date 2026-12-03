@@ -9,11 +9,14 @@
  *  - Opening personal chats (POST /api/v1/chats/personal).
  */
 
-import { ApiError, api } from '../api.js';
+import { ApiError, api, setStoredUser } from '../api.js';
 import authService from '../auth.js';
 import { formatApiError, formatShortTime, renderAvatar } from '../utils.js';
 
 const USERNAME_PATTERN = /^[A-Za-z0-9_]+$/;
+const MAX_AVATAR_BYTES = 5 * 1024 * 1024; // 5 242 880 bytes (NF_Units_1)
+const ALLOWED_AVATAR_TYPES = new Set(['image/jpeg', 'image/png']);
+const ALLOWED_AVATAR_EXT = /\.(jpe?g|png)$/i;
 
 export function initAppView() {
   const viewApp = document.getElementById('view-app');
@@ -57,12 +60,22 @@ export function initAppView() {
   // Toast
   const appToast = document.getElementById('app-toast');
 
-  // My Profile modal (basic view + logout in Step 2; editing & avatar upload in Step 4)
+  // My Profile modal (F_Prof_1–10)
   const modalMyProfile = document.getElementById('modal-my-profile');
   const btnCloseMyProfile = document.getElementById('btn-close-my-profile');
+  const myProfileAlert = document.getElementById('my-profile-alert');
   const myProfileAvatar = document.getElementById('my-profile-avatar');
   const myProfileUsername = document.getElementById('my-profile-username');
-  const myProfileStatusText = document.getElementById('my-profile-status-text');
+  const inputMyAvatar = document.getElementById('input-my-avatar');
+  const btnUploadAvatar = document.getElementById('btn-upload-avatar');
+  const myProfileAvatarError = document.getElementById('my-profile-avatar-error');
+  const formMyProfile = document.getElementById('form-my-profile');
+  const inputMyUsername = document.getElementById('input-my-username');
+  const errMyUsername = document.getElementById('err-my-username');
+  const inputMyStatus = document.getElementById('input-my-status');
+  const myStatusCounter = document.getElementById('my-status-counter');
+  const errMyStatus = document.getElementById('err-my-status');
+  const btnSaveMyProfile = document.getElementById('btn-save-my-profile');
   const btnLogout = document.getElementById('btn-logout');
 
   // Create Group modal
@@ -150,6 +163,65 @@ export function initAppView() {
     }
   }
 
+  function clearMyProfileErrors() {
+    if (myProfileAlert) {
+      myProfileAlert.textContent = '';
+      myProfileAlert.classList.remove('is-visible', 'is-warning');
+    }
+    if (myProfileAvatarError) {
+      myProfileAvatarError.textContent = '';
+      myProfileAvatarError.classList.remove('is-visible');
+    }
+    for (const errEl of [errMyUsername, errMyStatus]) {
+      if (errEl) {
+        errEl.textContent = '';
+        errEl.classList.remove('is-visible');
+      }
+    }
+    for (const inp of [inputMyUsername, inputMyStatus]) {
+      if (inp) {
+        inp.classList.remove('has-error');
+        inp.removeAttribute('aria-invalid');
+      }
+    }
+  }
+
+  function setMyFieldError(inputEl, errorEl, message) {
+    if (inputEl) {
+      inputEl.classList.add('has-error');
+      inputEl.setAttribute('aria-invalid', 'true');
+    }
+    if (errorEl) {
+      errorEl.textContent = message;
+      errorEl.classList.add('is-visible');
+    }
+  }
+
+  function updateMyStatusCounter() {
+    if (!myStatusCounter || !inputMyStatus) return;
+    const len = inputMyStatus.value.length;
+    myStatusCounter.textContent = `${len} / 20`;
+    myStatusCounter.classList.toggle('is-limit', len === 20);
+    myStatusCounter.classList.toggle('is-over', len > 20);
+  }
+
+  function openMyProfileModal() {
+    if (!state.currentUser) return;
+    clearMyProfileErrors();
+    renderCurrentUser();
+    if (inputMyUsername) {
+      inputMyUsername.value = state.currentUser.username || '';
+    }
+    if (inputMyStatus) {
+      inputMyStatus.value = state.currentUser.status || '';
+    }
+    if (inputMyAvatar) {
+      inputMyAvatar.value = '';
+    }
+    updateMyStatusCounter();
+    openModal(modalMyProfile);
+  }
+
   function clearCreateGroupErrors() {
     if (createGroupAlert) {
       createGroupAlert.textContent = '';
@@ -209,9 +281,6 @@ export function initAppView() {
     });
     if (myProfileUsername) {
       myProfileUsername.textContent = `@${user.username || ''}`;
-    }
-    if (myProfileStatusText) {
-      myProfileStatusText.textContent = user.status || 'Статус не указан';
     }
   }
 
@@ -624,6 +693,159 @@ export function initAppView() {
     }
   }
 
+  async function handleAvatarSelected(e) {
+    const file = e.target?.files?.[0];
+    if (!file) return;
+
+    if (myProfileAvatarError) {
+      myProfileAvatarError.textContent = '';
+      myProfileAvatarError.classList.remove('is-visible');
+    }
+
+    const fileType = (file.type || '').toLowerCase();
+    const isValidType = fileType
+      ? ALLOWED_AVATAR_TYPES.has(fileType)
+      : ALLOWED_AVATAR_EXT.test(file.name || '');
+
+    if (!isValidType) {
+      if (myProfileAvatarError) {
+        myProfileAvatarError.textContent = 'Ошибка (avatar_format): Допустимы только файлы форматов JPG и PNG';
+        myProfileAvatarError.classList.add('is-visible');
+      }
+      if (inputMyAvatar) inputMyAvatar.value = '';
+      return;
+    }
+
+    if (file.size > MAX_AVATAR_BYTES) {
+      if (myProfileAvatarError) {
+        myProfileAvatarError.textContent = 'Ошибка (file_too_large): Размер аватара не должен превышать 5 МБ (5 242 880 байт)';
+        myProfileAvatarError.classList.add('is-visible');
+      }
+      if (inputMyAvatar) inputMyAvatar.value = '';
+      return;
+    }
+
+    const epoch = state.sessionEpoch;
+    const formData = new FormData();
+    formData.append('file', file);
+
+    if (btnUploadAvatar) {
+      btnUploadAvatar.disabled = true;
+      btnUploadAvatar.textContent = 'ЗАГРУЗКА...';
+    }
+
+    try {
+      const updatedUser = await api.put('/users/me/avatar', formData);
+      if (!state.isActive || epoch !== state.sessionEpoch) return;
+
+      state.currentUser = updatedUser;
+      setStoredUser(updatedUser);
+      renderCurrentUser();
+      showToast('Аватар обновлён');
+    } catch (err) {
+      if (!state.isActive || epoch !== state.sessionEpoch) return;
+      let msg = formatApiError(err, 'Не удалось загрузить аватар');
+      if (err instanceof ApiError) {
+        if (err.status === 413 || err.code === 'file_too_large') {
+          msg = 'Ошибка (file_too_large): Размер аватара превышает 5 МБ';
+        } else if (err.code === 'validation_error') {
+          msg = 'Ошибка (avatar_format): Допустимы только изображения JPG и PNG';
+        }
+      }
+      if (myProfileAvatarError) {
+        myProfileAvatarError.textContent = msg;
+        myProfileAvatarError.classList.add('is-visible');
+      }
+    } finally {
+      if (inputMyAvatar) inputMyAvatar.value = '';
+      if (btnUploadAvatar) {
+        btnUploadAvatar.disabled = false;
+        btnUploadAvatar.textContent = 'ЗАГРУЗИТЬ АВАТАР (JPG/PNG ≤ 5 МБ)';
+      }
+    }
+  }
+
+  async function handleSaveMyProfile(e) {
+    e.preventDefault();
+    clearMyProfileErrors();
+
+    const username = (inputMyUsername?.value || '').trim();
+    const rawStatus = inputMyStatus?.value || '';
+
+    let hasClientError = false;
+    if (!username) {
+      setMyFieldError(inputMyUsername, errMyUsername, 'Ошибка (username_required): Поле обязательно для заполнения');
+      hasClientError = true;
+    } else if (username.length < 3 || username.length > 12) {
+      setMyFieldError(inputMyUsername, errMyUsername, 'Ошибка (username_length): Длина 3–12 символов; латиница, цифры, «_»');
+      hasClientError = true;
+    } else if (!USERNAME_PATTERN.test(username)) {
+      setMyFieldError(inputMyUsername, errMyUsername, 'Ошибка (username_format): Допустимы только латиница, цифры, «_»');
+      hasClientError = true;
+    }
+
+    if (rawStatus.length > 20) {
+      setMyFieldError(inputMyStatus, errMyStatus, 'Ошибка (status_length): Статус не должен превышать 20 символов');
+      hasClientError = true;
+    }
+
+    if (hasClientError) return;
+
+    const normalizedStatus = rawStatus.trim() === '' ? null : rawStatus;
+    const epoch = state.sessionEpoch;
+
+    if (btnSaveMyProfile) {
+      btnSaveMyProfile.disabled = true;
+      btnSaveMyProfile.textContent = 'СОХРАНЕНИЕ...';
+    }
+
+    try {
+      const updatedUser = await api.patch('/users/me', {
+        username,
+        status: normalizedStatus,
+      });
+      if (!state.isActive || epoch !== state.sessionEpoch) return;
+
+      state.currentUser = updatedUser;
+      setStoredUser(updatedUser);
+      renderCurrentUser();
+      if (inputMyUsername) inputMyUsername.value = updatedUser.username || '';
+      if (inputMyStatus) inputMyStatus.value = updatedUser.status || '';
+      updateMyStatusCounter();
+      showToast('Профиль сохранён');
+    } catch (err) {
+      if (!state.isActive || epoch !== state.sessionEpoch) return;
+      if (err instanceof ApiError) {
+        if (err.code === 'username_taken') {
+          setMyFieldError(inputMyUsername, errMyUsername, 'Ошибка 409 (username_taken): Username уже используется');
+          return;
+        }
+        if (err.code === 'validation_error') {
+          let handled = false;
+          for (const d of err.details || []) {
+            if (d?.field === 'username' || String(d?.reason || '').startsWith('username_')) {
+              setMyFieldError(inputMyUsername, errMyUsername, `Ошибка (${d.reason || 'validation_error'}): Некорректный username`);
+              handled = true;
+            } else if (d?.field === 'status' || d?.reason === 'status_length') {
+              setMyFieldError(inputMyStatus, errMyStatus, 'Ошибка (status_length): Статус не должен превышать 20 символов');
+              handled = true;
+            }
+          }
+          if (handled) return;
+        }
+      }
+      if (myProfileAlert) {
+        myProfileAlert.textContent = formatApiError(err, 'Не удалось сохранить профиль');
+        myProfileAlert.classList.add('is-visible');
+      }
+    } finally {
+      if (btnSaveMyProfile) {
+        btnSaveMyProfile.disabled = false;
+        btnSaveMyProfile.textContent = 'СОХРАНИТЬ';
+      }
+    }
+  }
+
   /* ==========================================================================
      Event Listeners
      ========================================================================== */
@@ -715,10 +937,41 @@ export function initAppView() {
   }
 
   if (btnMyProfile) {
-    btnMyProfile.addEventListener('click', () => {
-      renderCurrentUser();
-      openModal(modalMyProfile);
+    btnMyProfile.addEventListener('click', openMyProfileModal);
+  }
+
+  if (btnUploadAvatar && inputMyAvatar) {
+    btnUploadAvatar.addEventListener('click', () => {
+      inputMyAvatar.click();
     });
+    inputMyAvatar.addEventListener('change', handleAvatarSelected);
+  }
+
+  if (inputMyUsername) {
+    inputMyUsername.addEventListener('input', () => {
+      if (errMyUsername?.classList.contains('is-visible')) {
+        errMyUsername.textContent = '';
+        errMyUsername.classList.remove('is-visible');
+        inputMyUsername.classList.remove('has-error');
+        inputMyUsername.removeAttribute('aria-invalid');
+      }
+    });
+  }
+
+  if (inputMyStatus) {
+    inputMyStatus.addEventListener('input', () => {
+      updateMyStatusCounter();
+      if (errMyStatus?.classList.contains('is-visible')) {
+        errMyStatus.textContent = '';
+        errMyStatus.classList.remove('is-visible');
+        inputMyStatus.classList.remove('has-error');
+        inputMyStatus.removeAttribute('aria-invalid');
+      }
+    });
+  }
+
+  if (formMyProfile) {
+    formMyProfile.addEventListener('submit', handleSaveMyProfile);
   }
 
   bindModalDismiss(modalMyProfile, btnCloseMyProfile);
