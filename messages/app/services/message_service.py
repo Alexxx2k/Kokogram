@@ -19,6 +19,7 @@ from messages.app.ports.event_publisher import EventPublisher
 from messages.app.ports.file_storage import FileStorage
 from messages.app.ports.gif_client import GifClient
 from messages.app.ports.message_repo import MessageRepository
+from messages.app.ports.recent_messages_cache import RecentMessagesCache
 from messages.app.ports.users_client import UsersClient
 from messages.app.services.message_policy import MessagePolicy
 
@@ -38,6 +39,7 @@ class MessageService:
         clock: Clock,
         file_storage: FileStorage,
         url_signer: UrlSigner,
+        recent_cache: RecentMessagesCache,  # НОВОЕ
     ):
         self.repo = repo
         self.chats_client = chats_client
@@ -49,6 +51,7 @@ class MessageService:
         self.clock = clock
         self.file_storage = file_storage
         self.url_signer = url_signer
+        self.recent_cache = recent_cache  # НОВОЕ
 
     def _get_recipient_ids(self, membership: MembershipDTO) -> list[str]:
         return [m.user_id for m in membership.members]
@@ -163,16 +166,13 @@ class MessageService:
             extra={"message_id": message.id, "chat_id": chat_id, "sender_id": user_id},
         )
 
+        await self.recent_cache.invalidate(chat_id)
+
         await self._attach_attachment_urls(message)
 
         recipient_ids = self._get_recipient_ids(membership)
-        await self.publisher.publish(
-            "message.created",
-            {
-                "message": message.model_dump(mode="json"),
-                "recipient_ids": recipient_ids,
-            },
-        )
+
+        await self.publisher.publish_message_created(message, recipient_ids)
 
         return message
 
@@ -226,12 +226,25 @@ class MessageService:
             )
             raise AppError(ErrorCode.NOT_MEMBER)
 
+        if before is None and limit == 30:
+            cached = await self.recent_cache.get(chat_id)
+            if cached:
+                logger.info("history_cache_hit", extra={"chat_id": chat_id})
+                for msg in cached:
+                    await self._populate_reply_to(msg)
+                    await self._populate_status(msg, user_id, membership)
+                    await self._attach_attachment_urls(msg)
+                return cached, None
+
         messages, next_cursor = await self.repo.get_history(chat_id, user_id, limit, before)
 
         for msg in messages:
             await self._populate_reply_to(msg)
             await self._populate_status(msg, user_id, membership)
             await self._attach_attachment_urls(msg)
+
+        if before is None and limit == 30:
+            await self.recent_cache.set(chat_id, messages)
 
         return messages, next_cursor
 
@@ -270,6 +283,8 @@ class MessageService:
             extra={"message_id": message_id, "user_id": user_id},
         )
 
+        await self.recent_cache.invalidate(message.chat_id)
+
         membership = await self.chats_client.check_membership(message.chat_id, user_id)
 
         updated_message = await self._attach_reply_info(updated_message)
@@ -277,13 +292,7 @@ class MessageService:
         await self._attach_attachment_urls(updated_message)
 
         recipient_ids = self._get_recipient_ids(membership)
-        await self.publisher.publish(
-            "message.edited",
-            {
-                "message": updated_message.model_dump(mode="json"),
-                "recipient_ids": recipient_ids,
-            },
-        )
+        await self.publisher.publish_message_edited(updated_message, recipient_ids)
 
         return updated_message
 
@@ -314,17 +323,12 @@ class MessageService:
                 extra={"message_id": message_id, "user_id": user_id},
             )
 
+            await self.recent_cache.invalidate(message.chat_id)
+
             membership = await self.chats_client.check_membership(message.chat_id, user_id)
             recipient_ids = self._get_recipient_ids(membership)
 
-            await self.publisher.publish(
-                "message.deleted",
-                {
-                    "chat_id": message.chat_id,
-                    "message_id": message.id,
-                    "recipient_ids": recipient_ids,
-                },
-            )
+            await self.publisher.publish_message_deleted(message_id, message.chat_id, recipient_ids)
         elif scope == "me":
             await self.repo.hide_for_user(message_id, user_id)
             logger.info(
@@ -356,15 +360,7 @@ class MessageService:
 
         recipient_ids = self._get_recipient_ids(membership)
 
-        await self.publisher.publish(
-            "message.read",
-            {
-                "chat_id": chat_id,
-                "reader_id": user_id,
-                "last_read_at": last_read_at.isoformat(),
-                "recipient_ids": recipient_ids,
-            },
-        )
+        await self.publisher.publish_message_read(chat_id, user_id, last_read_at, recipient_ids)
 
     async def _attach_attachment_urls(self, message: MessageDTO) -> None:
         if not message.attachment:

@@ -26,7 +26,6 @@ from messages.app.services.message_service import MessageService
 router = APIRouter()
 
 
-# 1. ОТПРАВКА ТЕКСТА ИЛИ GIF (JSON)
 @router.post("/chats/{chat_id}/messages", response_model=MessageDTO, status_code=201)
 async def send_message(
     chat_id: str,
@@ -37,7 +36,6 @@ async def send_message(
     return await service.send_message(chat_id, user_id, request)
 
 
-# 2. ОТПРАВКА ФАЙЛА (MULTIPART)
 @router.post("/chats/{chat_id}/messages/upload", response_model=MessageDTO, status_code=201)
 async def send_message_with_file(
     chat_id: str,
