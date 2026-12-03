@@ -13,6 +13,7 @@ from presence.app.config import PresenceConfig
 from presence.app.ports.gateway_client import GatewayClient
 from presence.app.ports.presence_store import PresenceStore
 from presence.app.services.connection_service import ConnectionService
+from presence.app.services.event_dispatcher import EventDispatcher
 
 _in_memory_store = InMemoryPresenceStore(clock=SystemClock())
 _in_memory_gateway_client = InMemoryGatewayClient()
@@ -97,3 +98,10 @@ def get_connection_service(
         clock=clock,
         ttl_seconds=config.connection_ttl_seconds,
     )
+
+
+def get_event_dispatcher(
+    store: Annotated[PresenceStore, Depends(get_presence_store)],
+    gateway_client: Annotated[GatewayClient, Depends(get_gateway_client)],
+) -> EventDispatcher:
+    return EventDispatcher(store=store, gateway_client=gateway_client)

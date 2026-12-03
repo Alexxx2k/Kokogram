@@ -202,3 +202,41 @@ class RedisPresenceStore:
             conn_id = item.decode("utf-8") if isinstance(item, bytes) else str(item)
             result.add(conn_id)
         return result
+
+    async def get_connections_for_users(self, user_ids: list[UUID]) -> set[str]:
+        if not user_ids:
+            return set()
+
+        unique_user_ids = list(dict.fromkeys(user_ids))
+        async with self._redis.pipeline(transaction=False) as pipe:
+            for u_id in unique_user_ids:
+                pipe.smembers(self._user_conns_key(u_id))
+            user_conns_results = await pipe.execute()
+
+        all_conn_ids: list[str] = []
+        seen_conns: set[str] = set()
+        for raw_conns in user_conns_results:
+            for c_raw in raw_conns:
+                c_id = c_raw.decode("utf-8") if isinstance(c_raw, bytes) else str(c_raw)
+                if c_id not in seen_conns:
+                    seen_conns.add(c_id)
+                    all_conn_ids.append(c_id)
+
+        if not all_conn_ids:
+            return set()
+
+        now_ts = self._clock.now().timestamp()
+        async with self._redis.pipeline(transaction=False) as pipe:
+            for c_id in all_conn_ids:
+                pipe.exists(self._conn_key(c_id))
+                pipe.zscore(self._expirations_key, c_id)
+            checks = await pipe.execute()
+
+        active_connections: set[str] = set()
+        for idx, c_id in enumerate(all_conn_ids):
+            exists_raw = checks[idx * 2]
+            score = checks[idx * 2 + 1]
+            if bool(exists_raw) and score is not None and score > now_ts:
+                active_connections.add(c_id)
+
+        return active_connections
