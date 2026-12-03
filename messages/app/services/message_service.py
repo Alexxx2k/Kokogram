@@ -1,9 +1,13 @@
+import io
 import logging
 from typing import Literal
 
-from kokogram_shared import AppError, Clock, ErrorCode, IdGenerator
+from fastapi import UploadFile
+from kokogram_shared import AppError, Clock, ErrorCode, IdGenerator, UrlSigner
+from PIL import Image
 
 from messages.app.models import (
+    AttachmentDTO,
     EditMessageRequest,
     MembershipDTO,
     MessageDTO,
@@ -12,6 +16,7 @@ from messages.app.models import (
 )
 from messages.app.ports.chats_client import ChatsClient
 from messages.app.ports.event_publisher import EventPublisher
+from messages.app.ports.file_storage import FileStorage
 from messages.app.ports.gif_client import GifClient
 from messages.app.ports.message_repo import MessageRepository
 from messages.app.ports.users_client import UsersClient
@@ -31,6 +36,8 @@ class MessageService:
         policy: MessagePolicy,
         id_generator: IdGenerator,
         clock: Clock,
+        file_storage: FileStorage,
+        url_signer: UrlSigner,
     ):
         self.repo = repo
         self.chats_client = chats_client
@@ -40,14 +47,22 @@ class MessageService:
         self.policy = policy
         self.id_generator = id_generator
         self.clock = clock
+        self.file_storage = file_storage
+        self.url_signer = url_signer
 
     def _get_recipient_ids(self, membership: MembershipDTO) -> list[str]:
         return [m.user_id for m in membership.members]
 
     async def send_message(
-        self, chat_id: str, user_id: str, request: SendMessageRequest
+        self,
+        chat_id: str,
+        user_id: str,
+        request: SendMessageRequest,
+        file: UploadFile | None = None,
     ) -> MessageDTO:
-        self.policy.validate_content(request.text, request.entities)
+        self.policy.validate_content(
+            request.text, request.entities, has_attachment=bool(file or request.gif_url)
+        )
 
         membership = await self.chats_client.check_membership(chat_id, user_id)
         if not membership.is_member:
@@ -97,18 +112,58 @@ class MessageService:
             reply_to_id=request.reply_to_id,
         )
 
-        await self.repo.save(message)
+        if file:
+            file_bytes = await file.read()
+            if len(file_bytes) > 52428800:
+                raise AppError(ErrorCode.FILE_TOO_LARGE)
 
+            prefix = f"chats/{chat_id}/{message.id}/"
+            storage_key = f"{prefix}{file.filename}"
+            content_type = file.content_type or "application/octet-stream"
+            await self.file_storage.upload(storage_key, file_bytes, content_type)
+
+            preview_key = None
+            if file.content_type and file.content_type.startswith("image/"):
+                try:
+                    img = Image.open(io.BytesIO(file_bytes))
+                    img.thumbnail((300, 300))
+                    img_bytes = io.BytesIO()
+                    img.save(img_bytes, format="JPEG")
+                    preview_key = f"{prefix}preview.jpg"
+                    await self.file_storage.upload(preview_key, img_bytes.getvalue(), "image/jpeg")
+                except Exception:
+                    pass
+
+            message.attachment = AttachmentDTO(
+                kind="file",
+                storage_key=storage_key,
+                preview_key=preview_key,
+                file_name=file.filename,
+                mime_type=file.content_type,
+                size_bytes=len(file_bytes),
+            )
+        elif request.gif_url:
+            gif_check = await self.gif_client.check_gif(request.gif_url)
+            if not gif_check.get("valid"):
+                reason = gif_check.get("reason")
+                if reason == "file_too_large":
+                    raise AppError(ErrorCode.FILE_TOO_LARGE)
+                raise AppError(
+                    ErrorCode.VALIDATION_ERROR,
+                    details=[{"field": "gif_url", "reason": "gif_invalid"}],
+                )
+            message.attachment = AttachmentDTO(
+                kind="gif",
+                url=request.gif_url,
+            )
+
+        await self.repo.save(message)
         logger.info(
             "message_created",
-            extra={
-                "message_id": message.id,
-                "chat_id": chat_id,
-                "sender_id": user_id,
-            },
+            extra={"message_id": message.id, "chat_id": chat_id, "sender_id": user_id},
         )
 
-        message = await self._attach_reply_info(message)
+        await self._attach_attachment_urls(message)
 
         recipient_ids = self._get_recipient_ids(membership)
         await self.publisher.publish(
@@ -120,6 +175,45 @@ class MessageService:
         )
 
         return message
+
+    async def get_message_by_id(self, message_id: str, user_id: str | None = None) -> MessageDTO:
+        message = await self.repo.get_by_id(message_id)
+        if not message:
+            raise AppError(ErrorCode.NOT_FOUND)
+
+        if user_id:
+            membership = await self.chats_client.check_membership(message.chat_id, user_id)
+            if not membership.is_member:
+                raise AppError(ErrorCode.NOT_MEMBER)
+
+        await self._attach_attachment_urls(message)
+        return message
+
+    async def get_attachment_content(
+        self, message_id: str, preview: bool = False
+    ) -> tuple[bytes, str]:
+        message = await self.repo.get_by_id(message_id)
+        if not message or not message.attachment:
+            raise AppError(ErrorCode.NOT_FOUND)
+
+        key = (
+            message.attachment.preview_key
+            if preview and message.attachment.preview_key
+            else message.attachment.storage_key
+        )
+        if not key:
+            raise AppError(ErrorCode.NOT_FOUND)
+
+        content = await self.file_storage.download(key)
+        if not content:
+            raise AppError(ErrorCode.NOT_FOUND)
+
+        mime_type = (
+            "image/jpeg"
+            if preview
+            else (message.attachment.mime_type or "application/octet-stream")
+        )
+        return content, mime_type
 
     async def get_history(
         self, chat_id: str, user_id: str, limit: int, before: str | None
@@ -137,6 +231,7 @@ class MessageService:
         for msg in messages:
             await self._populate_reply_to(msg)
             await self._populate_status(msg, user_id, membership)
+            await self._attach_attachment_urls(msg)
 
         return messages, next_cursor
 
@@ -153,15 +248,13 @@ class MessageService:
         except AppError as e:
             logger.warning(
                 "edit_failed",
-                extra={
-                    "message_id": message_id,
-                    "user_id": user_id,
-                    "error": str(e),
-                },
+                extra={"message_id": message_id, "user_id": user_id, "error": str(e)},
             )
             raise
 
-        self.policy.validate_content(request.text, request.entities)
+        self.policy.validate_content(
+            request.text, request.entities, has_attachment=message.attachment is not None
+        )
 
         updated_message = message.model_copy(
             update={
@@ -172,7 +265,6 @@ class MessageService:
         )
 
         await self.repo.save(updated_message)
-
         logger.info(
             "message_edited",
             extra={"message_id": message_id, "user_id": user_id},
@@ -182,6 +274,7 @@ class MessageService:
 
         updated_message = await self._attach_reply_info(updated_message)
         await self._populate_status(updated_message, user_id, membership)
+        await self._attach_attachment_urls(updated_message)
 
         recipient_ids = self._get_recipient_ids(membership)
         await self.publisher.publish(
@@ -211,8 +304,11 @@ class MessageService:
             raise
 
         if scope == "all":
-            await self.repo.mark_deleted_for_all(message_id)
+            if message.attachment and message.attachment.storage_key:
+                prefix = f"chats/{message.chat_id}/{message_id}/"
+                await self.file_storage.delete_prefix(prefix)
 
+            await self.repo.mark_deleted_for_all(message_id)
             logger.info(
                 "message_deleted_for_all",
                 extra={"message_id": message_id, "user_id": user_id},
@@ -269,6 +365,20 @@ class MessageService:
                 "recipient_ids": recipient_ids,
             },
         )
+
+    async def _attach_attachment_urls(self, message: MessageDTO) -> None:
+        if not message.attachment:
+            return
+
+        if message.attachment.kind == "file":
+            path = f"/api/v1/messages/{message.id}/attachment"
+            message.attachment.url = self.url_signer.sign(path)
+            if message.attachment.preview_key:
+                message.attachment.preview_url = self.url_signer.sign(
+                    path, extra={"preview": "true"}
+                )
+        elif message.attachment.kind == "gif":
+            pass
 
     async def _populate_reply_to(self, message: MessageDTO) -> None:
         if not message.is_reply:

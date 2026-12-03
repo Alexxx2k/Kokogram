@@ -2,12 +2,13 @@ from functools import lru_cache
 
 import httpx
 from fastapi import Depends
-from kokogram_shared import SystemClock, UuidGenerator
+from kokogram_shared import SystemClock, UrlSigner, UuidGenerator
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from messages.app.adapters.chats_http import HttpChatsClient
 from messages.app.adapters.chats_mock import MockChatsClient
 from messages.app.adapters.event_publisher import RecordingPublisher
+from messages.app.adapters.file_storage_s3 import S3FileStorage
 from messages.app.adapters.gif_http import HttpGifClient
 from messages.app.adapters.gif_mock import MockGifClient
 from messages.app.adapters.repo_sqlalchemy import SqlAlchemyMessageRepository
@@ -28,6 +29,15 @@ async def get_db_session() -> AsyncSession:
 
 def get_clock() -> SystemClock:
     return SystemClock()
+
+
+@lru_cache
+def get_file_storage() -> S3FileStorage:
+    return S3FileStorage()
+
+
+def get_url_signer(clock: SystemClock = Depends(get_clock)) -> UrlSigner:
+    return UrlSigner(settings.URL_SIGNER_SECRET, clock)
 
 
 async def get_repo(
@@ -94,6 +104,8 @@ def get_message_service(
     policy: MessagePolicy = Depends(get_policy),
     id_generator: UuidGenerator = Depends(get_id_generator),
     clock: SystemClock = Depends(get_clock),
+    file_storage: S3FileStorage = Depends(get_file_storage),
+    url_signer: UrlSigner = Depends(get_url_signer),
 ) -> MessageService:
     return MessageService(
         repo=repo,
@@ -104,4 +116,6 @@ def get_message_service(
         policy=policy,
         id_generator=id_generator,
         clock=clock,
+        file_storage=file_storage,
+        url_signer=url_signer,
     )

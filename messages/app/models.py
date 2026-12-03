@@ -1,7 +1,18 @@
 from datetime import datetime
-from typing import Any, Literal
+from typing import Literal
 
 from pydantic import BaseModel, Field
+
+
+class AttachmentDTO(BaseModel):
+    kind: Literal["file", "gif"]
+    url: str | None = None
+    preview_url: str | None = None
+    storage_key: str | None = None
+    preview_key: str | None = None
+    file_name: str | None = None
+    mime_type: str | None = None
+    size_bytes: int | None = None
 
 
 class MemberDTO(BaseModel):
@@ -26,6 +37,7 @@ class SendMessageRequest(BaseModel):
     text: str | None = None
     entities: list[EntityDTO] | None = None
     reply_to_id: str | None = None
+    gif_url: str | None = None
 
 
 class EditMessageRequest(BaseModel):
@@ -47,7 +59,7 @@ class MessageDTO(BaseModel):
     text: str | None
     entities: list[EntityDTO] = []
     reply_to: ReplyToDTO | None = None
-    attachment: Any | None = None
+    attachment: AttachmentDTO | None = None
     status: str | None = None
     created_at: datetime
     edited_at: datetime | None = None

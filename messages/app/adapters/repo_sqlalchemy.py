@@ -3,6 +3,7 @@ from typing import Any
 
 from kokogram_shared import Clock
 from sqlalchemy import (
+    BigInteger,
     Boolean,
     Column,
     DateTime,
@@ -16,7 +17,7 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import JSONB, insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from messages.app.models import MessageDTO
+from messages.app.models import AttachmentDTO, MessageDTO
 from messages.app.ports.message_repo import MessageRepository
 
 
@@ -47,6 +48,25 @@ class SqlAlchemyMessageRepository(MessageRepository):
             },
         )
         await self.session.execute(stmt)
+
+        if message.attachment:
+            att_table = self._attachment_table()
+            await self.session.execute(
+                delete(att_table).where(att_table.c.message_id == message.id)
+            )
+
+            att_stmt = insert(att_table).values(
+                message_id=message.id,
+                kind=message.attachment.kind,
+                storage_key=message.attachment.storage_key,
+                preview_key=message.attachment.preview_key,
+                url=message.attachment.url,
+                file_name=message.attachment.file_name,
+                mime_type=message.attachment.mime_type,
+                size_bytes=message.attachment.size_bytes,
+            )
+            await self.session.execute(att_stmt)
+
         await self.session.commit()
 
     async def get_by_id(self, message_id: str) -> MessageDTO | None:
@@ -54,7 +74,9 @@ class SqlAlchemyMessageRepository(MessageRepository):
         stmt = select(table).where(table.c.id == message_id)
         result = await self.session.execute(stmt)
         row = result.mappings().first()
-        return self._row_to_dto(row) if row else None
+        if not row:
+            return None
+        return await self._row_to_dto_with_attachment(row)
 
     async def get_history(
         self, chat_id: str, user_id: str, limit: int, before_cursor: str | None
@@ -81,7 +103,7 @@ class SqlAlchemyMessageRepository(MessageRepository):
 
         has_next = len(rows) > limit
         result_rows = rows[:limit]
-        messages = [self._row_to_dto(row) for row in result_rows]
+        messages = [await self._row_to_dto_with_attachment(row) for row in result_rows]
 
         next_cursor = None
         if has_next and messages:
@@ -132,6 +154,20 @@ class SqlAlchemyMessageRepository(MessageRepository):
             Column("hidden_at", DateTime(timezone=True), nullable=False),
         )
 
+    def _attachment_table(self) -> Table:
+        return Table(
+            "attachments",
+            MetaData(),
+            Column("message_id", Uuid, primary_key=True),
+            Column("kind", String(4), nullable=False),
+            Column("storage_key", String(255)),
+            Column("preview_key", String(255)),
+            Column("url", String(1024)),
+            Column("file_name", String(255)),
+            Column("mime_type", String(255)),
+            Column("size_bytes", BigInteger),
+        )
+
     def _row_to_dto(self, row: Any) -> MessageDTO:
         return MessageDTO(
             id=str(row["id"]),
@@ -144,6 +180,24 @@ class SqlAlchemyMessageRepository(MessageRepository):
             created_at=row["created_at"],
             edited_at=row["edited_at"],
         )
+
+    async def _row_to_dto_with_attachment(self, row: Any) -> MessageDTO:
+        message = self._row_to_dto(row)
+        att_table = self._attachment_table()
+        stmt = select(att_table).where(att_table.c.message_id == message.id)
+        result = await self.session.execute(stmt)
+        att_row = result.mappings().first()
+        if att_row:
+            message.attachment = AttachmentDTO(
+                kind=att_row["kind"],
+                storage_key=att_row["storage_key"],
+                preview_key=att_row["preview_key"],
+                url=att_row["url"],
+                file_name=att_row["file_name"],
+                mime_type=att_row["mime_type"],
+                size_bytes=att_row["size_bytes"],
+            )
+        return message
 
     def _encode_cursor(self, message: MessageDTO) -> str:
         from messages.app.adapters.repo_memory import MemoryMessageRepository
