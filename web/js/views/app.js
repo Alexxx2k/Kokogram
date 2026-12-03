@@ -1,17 +1,19 @@
 /**
- * Kokogram Main Messenger Controller (HLD §1.7, §4.3, §6)
+ * Kokogram Main Messenger Controller (HLD §1.7, §4.3, §4.4, §6)
  *
  * Coordinates:
  *  - Top bar & 2-column layout (sidebar + active chat pane).
- *  - Current user card & temporary profile/logout modal (expanded in Step 4).
+ *  - Current user card & My Profile modal (F_Prof_1–10, logout).
  *  - Exact username search (GET /api/v1/users?username=).
- *  - Chat list loading & selection (GET /api/v1/chats).
- *  - Opening personal chats (POST /api/v1/chats/personal).
+ *  - Chat list loading, selection, personal chat opening & group creation.
+ *  - Contacts, blacklist & other user profile modals (F_Cont_1–4, F_Block_1–7).
+ *  - Live WebSocket online statuses (status_snapshot, status_changed).
  */
 
 import { ApiError, api, setStoredUser } from '../api.js';
 import authService from '../auth.js';
 import { formatApiError, formatShortTime, renderAvatar } from '../utils.js';
+import wsClient from '../ws.js';
 
 const USERNAME_PATTERN = /^[A-Za-z0-9_]+$/;
 const MAX_AVATAR_BYTES = 5 * 1024 * 1024; // 5 242 880 bytes (NF_Units_1)
@@ -132,6 +134,8 @@ export function initAppView() {
     searchQuery: '',
     searchResultUser: null,
     onlineStatuses: new Map(),
+    activePresenceSubscriptions: new Set(),
+    wsUnsubscribers: [],
     toastTimer: null,
   };
 
@@ -140,7 +144,89 @@ export function initAppView() {
      ========================================================================== */
 
   function isUserOnline(userId) {
-    return Boolean(userId && state.onlineStatuses.get(userId) === true);
+    if (!userId) return false;
+    if (state.currentUser && userId === state.currentUser.id) return true;
+    return state.onlineStatuses.get(userId) === true;
+  }
+
+  function renderAllPresenceViews() {
+    if (!state.isActive) return;
+    renderChatList();
+    renderActiveChat();
+    renderSearchResult();
+    if (modalContacts?.classList.contains('is-open')) {
+      renderContactsModal();
+    }
+    if (modalUserProfile?.classList.contains('is-open')) {
+      renderUserProfileModal();
+    }
+  }
+
+  function syncPresenceSubscriptions() {
+    if (!state.isActive) return;
+
+    const myId = state.currentUser?.id || null;
+    const desiredIds = new Set();
+
+    for (const chat of state.chats) {
+      if (chat.type === 'personal' && chat.peer?.id && chat.peer.id !== myId) {
+        desiredIds.add(chat.peer.id);
+      }
+    }
+    for (const contact of state.contacts) {
+      if (contact?.id && contact.id !== myId) {
+        desiredIds.add(contact.id);
+      }
+    }
+    if (state.searchResultUser?.id && state.searchResultUser.id !== myId) {
+      desiredIds.add(state.searchResultUser.id);
+    }
+    if (state.viewedUserProfile?.id && state.viewedUserProfile.id !== myId) {
+      desiredIds.add(state.viewedUserProfile.id);
+    }
+
+    const toAdd = [];
+    for (const id of desiredIds) {
+      if (!state.activePresenceSubscriptions.has(id)) {
+        state.activePresenceSubscriptions.add(id);
+        toAdd.push(id);
+      }
+    }
+
+    const toRemove = [];
+    for (const id of state.activePresenceSubscriptions) {
+      if (!desiredIds.has(id)) {
+        state.activePresenceSubscriptions.delete(id);
+        state.onlineStatuses.delete(id);
+        toRemove.push(id);
+      }
+    }
+
+    if (toAdd.length > 0) {
+      wsClient.subscribeStatus(toAdd);
+    }
+    if (toRemove.length > 0) {
+      wsClient.unsubscribeStatus(toRemove);
+    }
+  }
+
+  function handleStatusSnapshot(payload) {
+    if (!state.isActive) return;
+    const statuses = Array.isArray(payload?.statuses) ? payload.statuses : [];
+    for (const item of statuses) {
+      if (typeof item?.user_id === 'string' && item.user_id) {
+        state.onlineStatuses.set(item.user_id, Boolean(item.online));
+      }
+    }
+    renderAllPresenceViews();
+  }
+
+  function handleStatusChanged(payload) {
+    if (!state.isActive) return;
+    const userId = payload?.user_id;
+    if (typeof userId !== 'string' || !userId) return;
+    state.onlineStatuses.set(userId, Boolean(payload.online));
+    renderAllPresenceViews();
   }
 
   function showToast(message, variant = 'info') {
@@ -176,6 +262,7 @@ export function initAppView() {
     modalEl.setAttribute('aria-hidden', 'true');
     if (wasOpen && modalEl === modalUserProfile) {
       state.viewedUserProfile = null;
+      syncPresenceSubscriptions();
     }
   }
 
@@ -580,6 +667,7 @@ export function initAppView() {
       chatListCount.textContent = state.chats.length > 0 ? String(state.chats.length) : '';
     }
 
+    const prevScrollTop = chatListEl.scrollTop;
     chatListEl.textContent = '';
 
     if (state.chatsLoading && state.chats.length === 0) {
@@ -681,6 +769,8 @@ export function initAppView() {
 
       chatListEl.appendChild(itemBtn);
     }
+
+    chatListEl.scrollTop = prevScrollTop;
   }
 
   function renderActiveChat() {
@@ -775,6 +865,7 @@ export function initAppView() {
     } finally {
       if (state.isActive && epoch === state.sessionEpoch) {
         state.chatsLoading = false;
+        syncPresenceSubscriptions();
         renderChatList();
         renderActiveChat();
       }
@@ -798,6 +889,7 @@ export function initAppView() {
     if (select) {
       state.activeChatId = chat.id;
     }
+    syncPresenceSubscriptions();
     renderChatList();
     renderActiveChat();
   }
@@ -850,6 +942,7 @@ export function initAppView() {
       contactsAlert.classList.add('is-visible');
     }
 
+    syncPresenceSubscriptions();
     renderSearchResult();
     renderContactsModal();
     renderUserProfileModal();
@@ -870,6 +963,7 @@ export function initAppView() {
     }
 
     state.viewedUserProfile = initialUser;
+    syncPresenceSubscriptions();
     renderUserProfileModal();
     openModal(modalUserProfile);
 
@@ -909,6 +1003,7 @@ export function initAppView() {
       }
       state.contactsLoaded = true;
 
+      syncPresenceSubscriptions();
       renderSearchResult();
       renderContactsModal();
       renderUserProfileModal();
@@ -1006,6 +1101,7 @@ export function initAppView() {
     if (inputSearch) inputSearch.value = '';
     if (btnSearchClear) btnSearchClear.classList.remove('is-visible');
     setSearchFeedback('');
+    syncPresenceSubscriptions();
     renderSearchResult();
   }
 
@@ -1013,6 +1109,7 @@ export function initAppView() {
     e.preventDefault();
     const rawQuery = (inputSearch?.value || '').trim();
     state.searchResultUser = null;
+    syncPresenceSubscriptions();
     renderSearchResult();
 
     if (!rawQuery) {
@@ -1042,6 +1139,7 @@ export function initAppView() {
 
       setSearchFeedback('');
       state.searchResultUser = items[0];
+      syncPresenceSubscriptions();
       renderSearchResult();
     } catch (err) {
       if (!state.isActive || epoch !== state.sessionEpoch) return;
@@ -1280,6 +1378,7 @@ export function initAppView() {
       if (!inputSearch.value.trim()) {
         state.searchResultUser = null;
         setSearchFeedback('');
+        syncPresenceSubscriptions();
         renderSearchResult();
       }
     });
@@ -1476,6 +1575,13 @@ export function initAppView() {
 
     if (!wasActive) {
       state.sessionEpoch += 1;
+      for (const unsub of state.wsUnsubscribers) {
+        unsub();
+      }
+      state.wsUnsubscribers = [
+        wsClient.on('status_snapshot', handleStatusSnapshot),
+        wsClient.on('status_changed', handleStatusChanged),
+      ];
       renderActiveChat();
       loadChats();
       loadContactsAndBlocks({ silent: true });
@@ -1489,6 +1595,10 @@ export function initAppView() {
   function deactivate() {
     state.isActive = false;
     state.sessionEpoch += 1;
+    for (const unsub of state.wsUnsubscribers) {
+      unsub();
+    }
+    state.wsUnsubscribers = [];
     state.currentUser = null;
     state.chats = [];
     state.chatsLoading = false;
@@ -1504,6 +1614,7 @@ export function initAppView() {
     state.blocksLoading = false;
     state.viewedUserProfile = null;
     state.onlineStatuses.clear();
+    state.activePresenceSubscriptions.clear();
     clearSearch();
     closeAllModals();
     if (viewApp) viewApp.classList.remove('is-active');
