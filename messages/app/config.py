@@ -21,11 +21,11 @@ class Settings(BaseSettings):
 
     RABBITMQ_URL: str = "amqp://kokogram:kokogram@localhost:5672/"
 
-    CHATS_SERVICE_URL: str = "http://localhost:8002"
-    USERS_SERVICE_URL: str = "http://localhost:8003"
-    GIF_SERVICE_URL: str = "http://localhost:8004"
+    CHATS_SERVICE_URL: str = "http://chats:8000"
+    USERS_SERVICE_URL: str = "http://users:8000"
+    GIF_SERVICE_URL: str = "http://gif:8000"
 
-    USE_MOCKS: bool = True
+    USE_MOCKS: bool = False
 
 
 settings = Settings()

@@ -1,4 +1,3 @@
-from datetime import datetime
 from typing import Any
 
 from kokogram_shared import Clock
@@ -17,6 +16,7 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import JSONB, insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from messages.app.adapters.repo_memory import decode_cursor, encode_cursor
 from messages.app.models import AttachmentDTO, EntityDTO, MessageDTO
 
 _metadata = MetaData()
@@ -58,7 +58,7 @@ _hidden_table = Table(
 
 
 class SqlAlchemyMessageRepository:
-    def __init__(self, session: AsyncSession, clock: Clock):
+    def __init__(self, session: AsyncSession, clock: Clock) -> None:
         self.session = session
         self.clock = clock
 
@@ -111,20 +111,36 @@ class SqlAlchemyMessageRepository:
         row = result.mappings().first()
         if not row:
             return None
-        return await self._row_to_dto_with_attachment(row)
+        messages = await self._rows_to_dtos_with_attachments([row])
+        return messages[0]
 
     async def get_history(
         self, chat_id: str, user_id: str, limit: int, before_cursor: str | None
     ) -> tuple[list[MessageDTO], str | None]:
+        return await self._fetch_page(
+            chat_id, limit, before_cursor=before_cursor, exclude_user_id=user_id
+        )
+
+    async def get_recent_raw(self, chat_id: str, limit: int) -> tuple[list[MessageDTO], str | None]:
+        return await self._fetch_page(chat_id, limit)
+
+    async def _fetch_page(
+        self,
+        chat_id: str,
+        limit: int,
+        before_cursor: str | None = None,
+        exclude_user_id: str | None = None,
+    ) -> tuple[list[MessageDTO], str | None]:
         stmt = select(_messages_table).where(_messages_table.c.chat_id == chat_id)
 
-        hidden_subquery = select(_hidden_table.c.message_id).where(
-            _hidden_table.c.user_id == user_id
-        )
-        stmt = stmt.where(~_messages_table.c.id.in_(hidden_subquery))
+        if exclude_user_id is not None:
+            hidden_subquery = select(_hidden_table.c.message_id).where(
+                _hidden_table.c.user_id == exclude_user_id
+            )
+            stmt = stmt.where(~_messages_table.c.id.in_(hidden_subquery))
 
         if before_cursor:
-            cursor_time, cursor_id = self._decode_cursor(before_cursor)
+            cursor_time, cursor_id = decode_cursor(before_cursor)
             stmt = stmt.where(
                 (_messages_table.c.created_at < cursor_time)
                 | (
@@ -142,13 +158,28 @@ class SqlAlchemyMessageRepository:
 
         has_next = len(rows) > limit
         result_rows = rows[:limit]
-        messages = [await self._row_to_dto_with_attachment(row) for row in result_rows]
+        messages = await self._rows_to_dtos_with_attachments(result_rows)
 
-        next_cursor = None
-        if has_next and messages:
-            next_cursor = self._encode_cursor(messages[-1])
-
+        next_cursor = encode_cursor(messages[-1]) if has_next and messages else None
         return messages, next_cursor
+
+    async def get_hidden_message_ids(self, user_id: str, message_ids: list[str]) -> set[str]:
+        if not message_ids:
+            return set()
+        stmt = select(_hidden_table.c.message_id).where(
+            _hidden_table.c.user_id == user_id,
+            _hidden_table.c.message_id.in_(message_ids),
+        )
+        result = await self.session.execute(stmt)
+        return {str(row[0]) for row in result.all()}
+
+    async def is_hidden_for_user(self, message_id: str, user_id: str) -> bool:
+        stmt = select(_hidden_table).where(
+            _hidden_table.c.message_id == message_id,
+            _hidden_table.c.user_id == user_id,
+        )
+        result = await self.session.execute(stmt)
+        return result.first() is not None
 
     async def mark_deleted_for_all(self, message_id: str) -> None:
         await self.session.execute(
@@ -171,22 +202,31 @@ class SqlAlchemyMessageRepository:
         await self.session.execute(stmt)
         await self.session.commit()
 
-    async def _row_to_dto_with_attachment(self, row: Any) -> MessageDTO:
-        message = self._row_to_dto(row)
-        stmt = select(_attachments_table).where(_attachments_table.c.message_id == message.id)
-        result = await self.session.execute(stmt)
-        att_row = result.mappings().first()
-        if att_row:
-            message.attachment = AttachmentDTO(
-                kind=att_row["kind"],
-                storage_key=att_row["storage_key"],
-                preview_key=att_row["preview_key"],
-                url=att_row["url"],
-                file_name=att_row["file_name"],
-                mime_type=att_row["mime_type"],
-                size_bytes=att_row["size_bytes"],
-            )
-        return message
+    async def _rows_to_dtos_with_attachments(self, rows: Any) -> list[MessageDTO]:
+        if not rows:
+            return []
+        messages = [self._row_to_dto(row) for row in rows]
+        msg_ids = [row["id"] for row in rows]
+
+        att_stmt = select(_attachments_table).where(_attachments_table.c.message_id.in_(msg_ids))
+        att_result = await self.session.execute(att_stmt)
+        att_by_msg_id = {
+            str(att_row["message_id"]): att_row for att_row in att_result.mappings().all()
+        }
+
+        for message in messages:
+            att_row = att_by_msg_id.get(message.id)
+            if att_row:
+                message.attachment = AttachmentDTO(
+                    kind=att_row["kind"],
+                    storage_key=att_row["storage_key"],
+                    preview_key=att_row["preview_key"],
+                    url=att_row["url"],
+                    file_name=att_row["file_name"],
+                    mime_type=att_row["mime_type"],
+                    size_bytes=att_row["size_bytes"],
+                )
+        return messages
 
     def _row_to_dto(self, row: Any) -> MessageDTO:
         entities_data = row["entities"] or []
@@ -202,21 +242,3 @@ class SqlAlchemyMessageRepository:
             created_at=row["created_at"],
             edited_at=row["edited_at"],
         )
-
-    def _encode_cursor(self, message: MessageDTO) -> str:
-        from messages.app.adapters.repo_memory import MemoryMessageRepository
-
-        return MemoryMessageRepository()._encode_cursor(message)
-
-    def _decode_cursor(self, cursor: str) -> tuple[datetime, str]:
-        from messages.app.adapters.repo_memory import MemoryMessageRepository
-
-        return MemoryMessageRepository()._decode_cursor(cursor)
-
-    async def is_hidden_for_user(self, message_id: str, user_id: str) -> bool:
-        stmt = select(_hidden_table).where(
-            _hidden_table.c.message_id == message_id,
-            _hidden_table.c.user_id == user_id,
-        )
-        result = await self.session.execute(stmt)
-        return result.first() is not None

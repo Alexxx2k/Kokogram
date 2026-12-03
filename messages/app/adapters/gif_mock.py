@@ -1,6 +1,3 @@
-from messages.app.ports.gif_client import GifClient
-
-
-class MockGifClient(GifClient):
+class MockGifClient:
     async def check_gif(self, url: str) -> dict:
         return {"valid": True, "reason": None}

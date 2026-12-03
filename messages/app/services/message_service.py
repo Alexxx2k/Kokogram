@@ -64,14 +64,16 @@ class MessageService:
         file_name: str | None = None,
         file_content_type: str | None = None,
     ) -> MessageDTO:
-        if file_bytes and request.gif_url:
+        if file_bytes is not None and request.gif_url:
             raise AppError(
                 ErrorCode.VALIDATION_ERROR,
                 details=[{"field": "file", "reason": "cannot_send_file_and_gif_together"}],
             )
 
         self.policy.validate_content(
-            request.text, request.entities, has_attachment=bool(file_bytes or request.gif_url)
+            request.text,
+            request.entities,
+            has_attachment=bool(file_bytes is not None or request.gif_url),
         )
 
         membership = await self.chats_client.check_membership(chat_id, user_id)
@@ -122,7 +124,7 @@ class MessageService:
             reply_to_id=request.reply_to_id,
         )
 
-        if file_bytes:
+        if file_bytes is not None:
             if len(file_bytes) > 52428800:
                 raise AppError(ErrorCode.FILE_TOO_LARGE)
 
@@ -241,22 +243,22 @@ class MessageService:
             cached = await self.recent_cache.get(chat_id)
             if cached is not None:
                 logger.info("history_cache_hit", extra={"chat_id": chat_id})
-                messages = [MessageDTO(**m) for m in cached]
-                for msg in messages:
-                    await self._populate_reply_to(msg)
-                    await self._populate_status(msg, user_id, membership)
-                    await self._attach_attachment_urls(msg)
-                return messages, None
+                raw_messages, next_cursor = cached
+            else:
+                raw_messages, next_cursor = await self.repo.get_recent_raw(chat_id, limit)
+                await self.recent_cache.set(chat_id, raw_messages, next_cursor)
 
-        messages, next_cursor = await self.repo.get_history(chat_id, user_id, limit, before)
+            hidden_ids = await self.repo.get_hidden_message_ids(
+                user_id, [m.id for m in raw_messages]
+            )
+            messages = [m for m in raw_messages if m.id not in hidden_ids]
+        else:
+            messages, next_cursor = await self.repo.get_history(chat_id, user_id, limit, before)
 
         for msg in messages:
             await self._populate_reply_to(msg)
             await self._populate_status(msg, user_id, membership)
             await self._attach_attachment_urls(msg)
-
-        if before is None and limit == 30:
-            await self.recent_cache.set(chat_id, messages)
 
         return messages, next_cursor
 
