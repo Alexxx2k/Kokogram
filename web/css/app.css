@@ -692,6 +692,38 @@ body.is-authenticated > .app-brand {
   padding: 22px 26px;
 }
 
+.modal-card.theme-pink {
+  border-color: var(--pink);
+  box-shadow: 0 0 28px rgba(255, 0, 127, 0.25), inset 0 0 14px rgba(255, 0, 127, 0.05);
+}
+
+.modal-card.theme-pink .modal-title {
+  color: var(--pink);
+  text-shadow: 0 0 8px var(--pink-glow);
+}
+
+.form-label-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.form-label-row .form-label {
+  margin-bottom: 0;
+}
+
+.char-counter {
+  font-size: 11px;
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.char-counter.is-limit {
+  color: var(--yellow);
+}
+
 .modal-header {
   display: flex;
   align-items: center;

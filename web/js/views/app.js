@@ -65,6 +65,17 @@ export function initAppView() {
   const myProfileStatusText = document.getElementById('my-profile-status-text');
   const btnLogout = document.getElementById('btn-logout');
 
+  // Create Group modal
+  const modalCreateGroup = document.getElementById('modal-create-group');
+  const btnCloseCreateGroup = document.getElementById('btn-close-create-group');
+  const btnCancelCreateGroup = document.getElementById('btn-cancel-create-group');
+  const formCreateGroup = document.getElementById('form-create-group');
+  const createGroupAlert = document.getElementById('create-group-alert');
+  const inputGroupTitle = document.getElementById('input-group-title');
+  const groupTitleCounter = document.getElementById('group-title-counter');
+  const errGroupTitle = document.getElementById('err-group-title');
+  const btnSubmitCreateGroup = document.getElementById('btn-submit-create-group');
+
   const state = {
     isActive: false,
     sessionEpoch: 0,
@@ -102,8 +113,13 @@ export function initAppView() {
     }, 3600);
   }
 
+  const modals = [modalMyProfile, modalCreateGroup].filter(Boolean);
+
   function openModal(modalEl) {
     if (!modalEl) return;
+    for (const m of modals) {
+      if (m !== modalEl) closeModal(m);
+    }
     modalEl.classList.add('is-open');
     modalEl.setAttribute('aria-hidden', 'false');
   }
@@ -112,6 +128,56 @@ export function initAppView() {
     if (!modalEl) return;
     modalEl.classList.remove('is-open');
     modalEl.setAttribute('aria-hidden', 'true');
+  }
+
+  function closeAllModals() {
+    for (const m of modals) {
+      closeModal(m);
+    }
+  }
+
+  function bindModalDismiss(modalEl, ...closeButtons) {
+    if (!modalEl) return;
+    modalEl.addEventListener('click', (e) => {
+      if (e.target === modalEl) {
+        closeModal(modalEl);
+      }
+    });
+    for (const btn of closeButtons) {
+      if (btn) {
+        btn.addEventListener('click', () => closeModal(modalEl));
+      }
+    }
+  }
+
+  function clearCreateGroupErrors() {
+    if (createGroupAlert) {
+      createGroupAlert.textContent = '';
+      createGroupAlert.classList.remove('is-visible', 'is-warning');
+    }
+    if (errGroupTitle) {
+      errGroupTitle.textContent = '';
+      errGroupTitle.classList.remove('is-visible');
+    }
+    if (inputGroupTitle) {
+      inputGroupTitle.classList.remove('has-error');
+      inputGroupTitle.removeAttribute('aria-invalid');
+    }
+  }
+
+  function updateGroupTitleCounter() {
+    if (!groupTitleCounter || !inputGroupTitle) return;
+    const len = inputGroupTitle.value.length;
+    groupTitleCounter.textContent = `${len} / 20`;
+    groupTitleCounter.classList.toggle('is-limit', len >= 20);
+  }
+
+  function openCreateGroupModal() {
+    if (formCreateGroup) formCreateGroup.reset();
+    clearCreateGroupErrors();
+    updateGroupTitleCounter();
+    openModal(modalCreateGroup);
+    inputGroupTitle?.focus();
   }
 
   function getActiveChat() {
@@ -503,6 +569,61 @@ export function initAppView() {
     }
   }
 
+  async function handleCreateGroupSubmit(e) {
+    e.preventDefault();
+    clearCreateGroupErrors();
+
+    const rawTitle = inputGroupTitle?.value || '';
+    const trimmedTitle = rawTitle.trim();
+
+    if (trimmedTitle.length < 1 || trimmedTitle.length > 20) {
+      if (inputGroupTitle) {
+        inputGroupTitle.classList.add('has-error');
+        inputGroupTitle.setAttribute('aria-invalid', 'true');
+      }
+      if (errGroupTitle) {
+        errGroupTitle.textContent = 'Название группы должно содержать от 1 до 20 символов';
+        errGroupTitle.classList.add('is-visible');
+      }
+      return;
+    }
+
+    const epoch = state.sessionEpoch;
+    if (btnSubmitCreateGroup) {
+      btnSubmitCreateGroup.disabled = true;
+      btnSubmitCreateGroup.textContent = 'СОЗДАНИЕ...';
+    }
+
+    try {
+      const createdChat = await api.post('/chats/groups', { title: trimmedTitle });
+      if (!state.isActive || epoch !== state.sessionEpoch) return;
+
+      upsertChat(createdChat, { select: true });
+      closeModal(modalCreateGroup);
+      showToast(`Группа «${createdChat.title}» создана`);
+    } catch (err) {
+      if (!state.isActive || epoch !== state.sessionEpoch) return;
+      if (err instanceof ApiError && err.code === 'validation_error') {
+        if (inputGroupTitle) {
+          inputGroupTitle.classList.add('has-error');
+          inputGroupTitle.setAttribute('aria-invalid', 'true');
+        }
+        if (errGroupTitle) {
+          errGroupTitle.textContent = 'Ошибка (title_length): Название группы должно быть от 1 до 20 символов';
+          errGroupTitle.classList.add('is-visible');
+        }
+      } else if (createGroupAlert) {
+        createGroupAlert.textContent = formatApiError(err, 'Не удалось создать группу');
+        createGroupAlert.classList.add('is-visible');
+      }
+    } finally {
+      if (btnSubmitCreateGroup) {
+        btnSubmitCreateGroup.disabled = false;
+        btnSubmitCreateGroup.textContent = 'СОЗДАТЬ';
+      }
+    }
+  }
+
   /* ==========================================================================
      Event Listeners
      ========================================================================== */
@@ -577,9 +698,20 @@ export function initAppView() {
   }
 
   if (btnOpenCreateGroup) {
-    btnOpenCreateGroup.addEventListener('click', () => {
-      showToast('Создание группы будет добавлено на следующем шаге');
+    btnOpenCreateGroup.addEventListener('click', openCreateGroupModal);
+  }
+
+  if (inputGroupTitle) {
+    inputGroupTitle.addEventListener('input', () => {
+      updateGroupTitleCounter();
+      if (errGroupTitle?.classList.contains('is-visible')) {
+        clearCreateGroupErrors();
+      }
     });
+  }
+
+  if (formCreateGroup) {
+    formCreateGroup.addEventListener('submit', handleCreateGroupSubmit);
   }
 
   if (btnMyProfile) {
@@ -589,21 +721,12 @@ export function initAppView() {
     });
   }
 
-  if (btnCloseMyProfile) {
-    btnCloseMyProfile.addEventListener('click', () => closeModal(modalMyProfile));
-  }
-
-  if (modalMyProfile) {
-    modalMyProfile.addEventListener('click', (e) => {
-      if (e.target === modalMyProfile) {
-        closeModal(modalMyProfile);
-      }
-    });
-  }
+  bindModalDismiss(modalMyProfile, btnCloseMyProfile);
+  bindModalDismiss(modalCreateGroup, btnCloseCreateGroup, btnCancelCreateGroup);
 
   document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && modalMyProfile?.classList.contains('is-open')) {
-      closeModal(modalMyProfile);
+    if (e.key === 'Escape') {
+      closeAllModals();
     }
   });
 
@@ -653,7 +776,7 @@ export function initAppView() {
     state.activeChatId = null;
     state.onlineStatuses.clear();
     clearSearch();
-    closeModal(modalMyProfile);
+    closeAllModals();
     if (viewApp) viewApp.classList.remove('is-active');
     renderChatList();
     renderActiveChat();

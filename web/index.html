@@ -300,6 +300,44 @@
     </div>
   </div>
 
+  <!-- Modal: Создание группового чата -->
+  <div id="modal-create-group" class="modal-backdrop" aria-hidden="true" role="dialog" aria-modal="true" aria-labelledby="modal-create-group-title">
+    <div class="modal-card theme-pink">
+      <div class="modal-header">
+        <h2 id="modal-create-group-title" class="modal-title">СОЗДАТЬ ГРУППУ</h2>
+        <button type="button" id="btn-close-create-group" class="modal-close-btn" aria-label="Закрыть">×</button>
+      </div>
+
+      <div id="create-group-alert" class="form-alert" role="alert"></div>
+
+      <form id="form-create-group" novalidate>
+        <div class="form-group">
+          <div class="form-label-row">
+            <label for="input-group-title" class="form-label">НАЗВАНИЕ ГРУППЫ (1–20 СИМВ.) *</label>
+            <span id="group-title-counter" class="char-counter">0 / 20</span>
+          </div>
+          <input
+            type="text"
+            id="input-group-title"
+            name="title"
+            class="form-input"
+            maxlength="20"
+            autocomplete="off"
+            placeholder="Команда ТРКПО"
+            aria-describedby="err-group-title"
+            required
+          >
+          <div id="err-group-title" class="field-error" aria-live="polite"></div>
+        </div>
+
+        <div class="card-actions" style="justify-content: flex-end;">
+          <button type="button" id="btn-cancel-create-group" class="btn btn-muted">ОТМЕНА</button>
+          <button type="submit" id="btn-submit-create-group" class="btn btn-pink">СОЗДАТЬ</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
   <!-- Toast notifications -->
   <div id="app-toast" class="app-toast" role="status" aria-live="polite"></div>
 
