@@ -12,6 +12,7 @@ from messages.app.models import (
 )
 from messages.app.ports.chats_client import ChatsClient
 from messages.app.ports.event_publisher import EventPublisher
+from messages.app.ports.gif_client import GifClient
 from messages.app.ports.message_repo import MessageRepository
 from messages.app.ports.users_client import UsersClient
 from messages.app.services.message_policy import MessagePolicy
@@ -25,6 +26,7 @@ class MessageService:
         repo: MessageRepository,
         chats_client: ChatsClient,
         users_client: UsersClient,
+        gif_client: GifClient,
         publisher: EventPublisher,
         policy: MessagePolicy,
         id_generator: IdGenerator,
@@ -33,6 +35,7 @@ class MessageService:
         self.repo = repo
         self.chats_client = chats_client
         self.users_client = users_client
+        self.gif_client = gif_client
         self.publisher = publisher
         self.policy = policy
         self.id_generator = id_generator
