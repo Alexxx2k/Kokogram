@@ -8,6 +8,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Press+Start+2P&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="css/auth.css">
+  <link rel="stylesheet" href="css/app.css">
 </head>
 <body>
 
@@ -141,51 +142,166 @@
     </div>
   </main>
 
-  <!-- SCREEN 4: Заглушка профиля (авторизованная зона) -->
-  <main id="view-profile" class="view-container">
-    <div class="auth-card theme-cyan">
-      <div class="card-header">
-        <h2 class="card-title">МОЙ ПРОФИЛЬ</h2>
+  <!-- SCREEN 2: Основной 2-колоночный интерфейс мессенджера (HLD §6) -->
+  <main id="view-app" class="app-shell" aria-label="Kokogram Messenger">
+    <!-- Top Branding Bar -->
+    <header class="app-topbar">
+      <div class="brand-title">
+        <span class="brand-star">★</span>
+        <span>KOKOGRAM // COCK or GLAM</span>
+        <span class="brand-star">★</span>
+      </div>
+      <div class="app-topbar-version">SECURE MESSENGER • v1.0</div>
+    </header>
+
+    <div class="messenger-layout">
+      <!-- Left Sidebar -->
+      <aside class="sidebar" aria-label="Сайдбар чатов и поиска">
+        <!-- Current User & Top Actions -->
+        <div class="sidebar-profile-bar">
+          <button
+            type="button"
+            id="btn-open-my-profile"
+            class="user-card-btn"
+            title="Открыть мой профиль"
+          >
+            <div id="sidebar-user-avatar" class="avatar-box"></div>
+            <div class="user-card-meta">
+              <div id="sidebar-user-name" class="user-card-name"></div>
+              <div class="user-card-sub">Профиль</div>
+            </div>
+          </button>
+
+          <div class="sidebar-top-actions">
+            <button type="button" id="btn-open-contacts" class="btn btn-cyan btn-sm">Контакты</button>
+            <button type="button" id="btn-open-create-group" class="btn btn-pink btn-sm">+ Группа</button>
+          </div>
+        </div>
+
+        <!-- Exact Username Search -->
+        <section class="sidebar-search-section" aria-label="Поиск пользователя">
+          <form id="form-user-search" class="search-form" novalidate>
+            <div class="search-input-wrap">
+              <input
+                type="text"
+                id="input-user-search"
+                class="form-input search-input"
+                placeholder="Поиск по username..."
+                autocomplete="off"
+                autocorrect="off"
+                autocapitalize="none"
+                spellcheck="false"
+                maxlength="32"
+              >
+              <button
+                type="button"
+                id="btn-search-clear"
+                class="search-clear-btn"
+                aria-label="Очистить поиск"
+                title="Очистить"
+              >×</button>
+            </div>
+            <button type="submit" id="btn-search-submit" class="btn btn-cyan btn-sm">Найти</button>
+          </form>
+
+          <div id="search-feedback" class="search-feedback" role="status" aria-live="polite"></div>
+
+          <div id="search-result-card" class="search-result-card">
+            <div id="search-result-trigger" class="search-result-user" role="button" tabindex="0">
+              <div id="search-result-avatar" class="avatar-box is-pink">
+                <span class="avatar-content"></span>
+                <span id="search-result-dot" class="presence-dot"></span>
+              </div>
+              <div class="search-result-info">
+                <div id="search-result-username" class="search-result-username"></div>
+                <div class="search-result-presence">
+                  <span id="search-result-online-dot" class="inline-dot"></span>
+                  <span id="search-result-online-text" class="status-label-offline">Offline</span>
+                </div>
+              </div>
+            </div>
+            <div class="search-result-actions">
+              <button type="button" id="btn-search-chat" class="btn btn-cyan btn-sm">Чат</button>
+              <button type="button" id="btn-search-add-contact" class="btn btn-yellow btn-sm">+Контакт</button>
+            </div>
+          </div>
+        </section>
+
+        <!-- Chat List -->
+        <div class="chat-list-header">
+          <span>ЧАТЫ</span>
+          <span id="chat-list-count"></span>
+        </div>
+        <div id="chat-list" class="chat-list" role="list"></div>
+      </aside>
+
+      <!-- Right Panel -->
+      <section class="chat-pane" aria-label="Область выбранного чата">
+        <div id="chat-pane-empty" class="chat-pane-empty">
+          <div class="stub-badge">KOKOGRAM SECURE LINK</div>
+          <div class="stub-title">Выберите чат</div>
+          <p class="stub-desc">
+            Выберите личный или групповой чат в списке слева либо найдите собеседника по точному username.
+          </p>
+        </div>
+
+        <div id="chat-pane-active" class="chat-pane-active">
+          <header class="chat-header">
+            <div class="chat-header-info">
+              <div id="chat-header-avatar" class="avatar-box is-pink">
+                <span class="avatar-content"></span>
+                <span id="chat-header-dot" class="presence-dot"></span>
+              </div>
+              <div class="chat-header-text">
+                <div id="chat-header-title" class="chat-header-title"></div>
+                <div id="chat-header-sub" class="chat-header-sub"></div>
+              </div>
+            </div>
+            <div class="chat-header-actions">
+              <button type="button" id="btn-chat-header-profile" class="btn btn-cyan btn-sm">Профиль</button>
+            </div>
+          </header>
+
+          <div class="chat-messages-stub">
+            <div class="stub-badge">MESSAGES // NEXT TICKET</div>
+            <div class="stub-title">Область сообщений</div>
+            <p class="stub-desc">
+              Лента сообщений, отправка текста, вложения и GIF появятся в следующем обновлении.
+            </p>
+          </div>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <!-- Modal: Мой профиль (базовый просмотр + выход; редактирование в Шаге 4) -->
+  <div id="modal-my-profile" class="modal-backdrop" aria-hidden="true" role="dialog" aria-modal="true" aria-labelledby="modal-my-profile-title">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h2 id="modal-my-profile-title" class="modal-title">МОЙ ПРОФИЛЬ</h2>
+        <button type="button" id="btn-close-my-profile" class="modal-close-btn" aria-label="Закрыть">×</button>
       </div>
 
       <div class="profile-top-row">
-        <div id="profile-avatar" class="profile-avatar-box"></div>
+        <div id="my-profile-avatar" class="avatar-box avatar-lg is-pink"></div>
         <div class="profile-meta">
-          <div id="profile-username" class="profile-username"></div>
+          <div id="my-profile-username" class="profile-username"></div>
           <div class="profile-status-badge">
             <span class="status-dot"></span>
             <span>ONLINE</span>
           </div>
-          <div id="profile-status" class="profile-status-text" style="font-size: 13px; color: var(--text-muted); margin-top: 2px;"></div>
+          <div id="my-profile-status-text" style="font-size: 13px; color: var(--text-muted); margin-top: 2px;"></div>
         </div>
-      </div>
-
-      <div class="form-group">
-        <label for="profile-input-username" class="form-label">USERNAME (3-12 СИМВ., ЛАТИНИЦА, ЦИФРЫ, «_»)</label>
-        <input
-          type="text"
-          id="profile-input-username"
-          class="form-input"
-          readonly
-        >
-      </div>
-
-      <div class="form-group">
-        <label for="profile-input-status" class="form-label">СТАТУС (ДО 20 СИМВОЛОВ)</label>
-        <input
-          type="text"
-          id="profile-input-status"
-          class="form-input"
-          placeholder="Статус не указан"
-          readonly
-        >
       </div>
 
       <div class="card-actions" style="justify-content: flex-end;">
         <button type="button" id="btn-logout" class="btn btn-red">ВЫЙТИ</button>
       </div>
     </div>
-  </main>
+  </div>
+
+  <!-- Toast notifications -->
+  <div id="app-toast" class="app-toast" role="status" aria-live="polite"></div>
 
   <!-- Bootstrap Script (ES-module) -->
   <script type="module" src="js/main.js"></script>

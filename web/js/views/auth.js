@@ -4,18 +4,16 @@
  * Coordinates:
  *  - Login view (validation, submission, error display).
  *  - Registration view (validation, duplicate checking, error display).
- *  - Authorized profile view stub (initials avatar, @username, online badge, logout).
- *  - Instant seamless view transitions without page reloads.
+ *  - Seamless transition to the main 2-column messenger view when authenticated.
  */
 
 import { ApiError } from '../api.js';
 import authService, { AutoLoginError } from '../auth.js';
 
-export function initAuthView() {
+export function initAuthView({ appView } = {}) {
   // View containers
   const viewLogin = document.getElementById('view-login');
   const viewRegister = document.getElementById('view-register');
-  const viewProfile = document.getElementById('view-profile');
 
   // Form elements - Login
   const formLogin = document.getElementById('form-login');
@@ -43,14 +41,6 @@ export function initAuthView() {
   const errRegContact = document.getElementById('err-reg-contact');
   const errRegPass = document.getElementById('err-reg-pass');
 
-  // Profile elements
-  const profileAvatar = document.getElementById('profile-avatar');
-  const profileUsername = document.getElementById('profile-username');
-  const profileStatus = document.getElementById('profile-status');
-  const profileInputUser = document.getElementById('profile-input-username');
-  const profileInputStatus = document.getElementById('profile-input-status');
-  const btnLogout = document.getElementById('btn-logout');
-
   /* ==========================================================================
      Screen Switching
      ========================================================================== */
@@ -63,9 +53,14 @@ export function initAuthView() {
   function showScreen(screen) {
     clearAllErrors();
 
+    const isApp = screen === 'app';
+    document.body.classList.toggle('is-authenticated', isApp);
+
     if (viewLogin) viewLogin.classList.toggle('is-active', screen === 'login');
     if (viewRegister) viewRegister.classList.toggle('is-active', screen === 'register');
-    if (viewProfile) viewProfile.classList.toggle('is-active', screen === 'profile');
+    if (!isApp && appView) {
+      appView.deactivate();
+    }
   }
 
   function clearAllErrors() {
@@ -114,37 +109,6 @@ export function initAuthView() {
       alertEl.classList.toggle('is-warning', variant === 'warning');
       alertEl.classList.add('is-visible');
     }
-  }
-
-  /* ==========================================================================
-     Profile Rendering (Screen 4)
-     ========================================================================== */
-
-  function getInitials(username) {
-    const raw = (username || '').replace(/[^a-zA-Z0-9_]/g, '');
-    const parts = raw.split('_').filter(Boolean);
-    if (parts.length >= 2) {
-      return `${parts[0][0]}${parts[1][0]}`.toUpperCase();
-    }
-    if (parts.length === 1) {
-      return parts[0].slice(0, 2).toUpperCase();
-    }
-    return 'U';
-  }
-
-  function renderProfile(user) {
-    if (!user) return;
-
-    // Compute initials (e.g. alex_psarev -> AP, misha_sob -> MS, neo -> NE)
-    const initials = getInitials(user.username);
-
-    if (profileAvatar) profileAvatar.textContent = initials;
-    if (profileUsername) profileUsername.textContent = `@${user.username}`;
-    if (profileInputUser) profileInputUser.value = user.username;
-
-    const statusText = user.status || '';
-    if (profileStatus) profileStatus.textContent = statusText;
-    if (profileInputStatus) profileInputStatus.value = statusText;
   }
 
   /* ==========================================================================
@@ -439,28 +403,12 @@ export function initAuthView() {
     });
   }
 
-  // Handle Logout Click
-  if (btnLogout) {
-    btnLogout.addEventListener('click', async () => {
-      try {
-        btnLogout.disabled = true;
-        btnLogout.textContent = 'Выход...';
-        await authService.logout();
-      } finally {
-        resetAuthForms();
-        btnLogout.disabled = false;
-        btnLogout.textContent = 'Выйти';
-        // Auth observer will transition to login
-      }
-    });
-  }
-
   // Subscribe to auth state updates (called synchronously with current state)
   authService.onAuthStateChanged((user, isAuth) => {
     if (isAuth && user) {
       resetAuthForms();
-      renderProfile(user);
-      showScreen('profile');
+      showScreen('app');
+      appView?.activate(user);
     } else {
       resetAuthForms();
       showScreen('login');
