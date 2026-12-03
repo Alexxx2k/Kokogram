@@ -131,8 +131,32 @@ make clean  # остановить и удалить данные (volumes)
 make help  # список всех команд
 ```
 
-Порты: PostgreSQL `5432`, Redis `6379`, RabbitMQ `5672` (панель `15672`), SeaweedFS S3 `8333`, Giphy-заглушка `8090`.
+Порты: PostgreSQL `5432`, Redis `6379`, RabbitMQ `5672` (панель `15672`), SeaweedFS S3 `8333` (Filer UI `8888`), Giphy-заглушка `8090`.
 Режим отказа Giphy: `POST http://localhost:8090/__admin/fail?enabled=true` (выключить: `enabled=false`).
+
+Веб-интерфейс SeaweedFS Filer доступен на [http://localhost:8888](http://localhost:8888).
+Он позволяет просматривать файлы хранилища; S3 buckets находятся в `/buckets/`.
+Init-контейнер `s3-init` создаёт bucket из `S3_BUCKET`, если его ещё нет.
+По умолчанию это `kokogram`; его содержимое можно открыть по адресу
+[http://localhost:8888/buckets/kokogram/](http://localhost:8888/buckets/kokogram/).
+Filer уже запускается командой `server -s3`; отдельный контейнер для UI не нужен.
+Порт UI опубликован только на `127.0.0.1`.
+
+Если стандартный порт занят, создайте игнорируемый Git файл `docker-compose.local.yml`.
+Makefile автоматически добавляет его к основной конфигурации. Например:
+
+```yaml
+services:
+  postgres:
+    ports: !override
+      - "127.0.0.1:55432:5432"
+```
+
+`!override` заменяет весь список портов и требует Docker Compose 2.24.4 или новее.
+Для локального сервиса и миграций задайте
+`POSTGRES_PORT=55432` в `.env`; внутри контейнеров адрес остаётся `postgres:5432`.
+Прямой вызов `docker compose -f docker-compose.test.yml` не подключает локальный
+файл автоматически: добавьте `-f docker-compose.local.yml` или используйте `make`.
 
 ---
 
@@ -165,12 +189,61 @@ source .venv/Scripts/activate  # Git Bash на Windows (для macOS/Linux: sour
 # Установка зависимостей сервиса
 pip install -r requirements.txt
 
-# Запуск сервиса
-uvicorn app.main:app --reload
+# Вернуться в корень и загрузить настройки (Bash, shell-совместимый .env)
+cd ..
+set -a
+source .env
+set +a
+
+# Для локального запуска зависимости доступны через localhost
+export POSTGRES_HOST=localhost
+export S3_ENDPOINT_URL=http://localhost:8333
+
+# Для users обязателен URL_SIGNING_SECRET: заполните его в .env до source.
+# Например, случайное значение можно получить через openssl rand -hex 32.
+uvicorn users.app.main:app --reload --reload-dir users/app
 ```
 
 Проверка: `http://127.0.0.1:8000/health` -> `{"status": "ok"}`.
 Интерактивная документация OpenAPI (Swagger): `http://127.0.0.1:8000/docs`.
+При запуске с `--port 8001` Swagger будет на `http://127.0.0.1:8001/docs`.
+Swagger встроен в FastAPI и не требует отдельного контейнера. В
+`docker-compose.test.yml` порт сервиса `users` не опубликован на хост; для прямого
+доступа к его Swagger в Docker добавьте в `docker-compose.local.yml`:
+
+```yaml
+services:
+  users:
+    ports:
+      - "127.0.0.1:8001:8000"
+```
+
+Если локальный файл уже существует, добавьте `users` в имеющийся раздел `services`.
+Затем выполните `make svc s=users`; Swagger будет доступен на
+[http://localhost:8001/docs](http://localhost:8001/docs).
+
+Особенности запуска `users`:
+
+- Перед обращением к API примените миграции из шага 2. Bucket для аватаров
+  создаётся автоматически при `make up` / `make up-full` контейнером `s3-init`.
+- Локальный `uvicorn` автоматически `.env` не читает. `DATABASE_URL`, если задан,
+  имеет приоритет над `POSTGRES_*`; при нестандартном порте задайте `POSTGRES_PORT`.
+- `URL_SIGNING_SECRET` обязателен при запуске вне Compose и должен совпадать
+  у сервисов пользователей, чатов и сообщений. Только тестовый Compose использует
+  fallback `kokogram-test-signing-secret`, если переменная не заполнена.
+- Если S3 требует авторизацию, задайте вместе `S3_ACCESS_KEY` и `S3_SECRET_KEY`.
+  Без них сервис отправляет неподписанные запросы в локальную SeaweedFS.
+- В Windows рекомендуется запуск через Docker: асинхронный psycopg несовместим
+  с ProactorEventLoop. Для ручного запуска требуется SelectorEventLoop.
+- В Swagger получите токен через `/auth/login` (логин — email или телефон),
+  затем вставьте токен в **Authorize** без префикса `Bearer`.
+- В `avatar_url` используется внешний префикс `/api/v1`. При обращении напрямую
+  к сервису удалите этот префикс, сохранив параметры `expires` и `sig`.
+
+В текущей реализации `users` доступны регистрация, вход и выход, проверка сессий,
+профиль, точный поиск, пакетная выдача профилей и аватары. Контакты и блокировки
+остаются отдельными задачами. Локальный API сервиса использует `/auth`, `/users`
+и `/internal`; внешний префикс `/api/v1` относится к Gateway.
 
 ## Процесс разработки
 

@@ -3,8 +3,8 @@ from kokogram_shared import AppError, ErrorCode
 
 
 class CdnHttpClient:
-    def __init__(self):
-        self.client = httpx.AsyncClient(timeout=1.0)
+    def __init__(self, client: httpx.AsyncClient):
+        self.client = client
 
     async def get_content_length(self, url: str) -> int | None:
         try:

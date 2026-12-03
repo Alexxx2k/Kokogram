@@ -1,0 +1,13 @@
+from datetime import datetime
+from typing import Protocol
+from uuid import UUID
+
+
+class BlockRepository(Protocol):
+    async def list_blocked_ids(self, blocker_id: UUID) -> list[UUID]: ...
+
+    async def exists_between(self, user_a: UUID, user_b: UUID) -> bool: ...
+
+    async def add(self, blocker_id: UUID, blocked_id: UUID, created_at: datetime) -> None: ...
+
+    async def delete(self, blocker_id: UUID, blocked_id: UUID) -> bool: ...

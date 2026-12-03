@@ -1,0 +1,13 @@
+from datetime import datetime
+from typing import Protocol
+from uuid import UUID
+
+
+class ContactRepository(Protocol):
+    async def list_contact_ids(self, owner_id: UUID) -> list[UUID]: ...
+
+    async def exists(self, owner_id: UUID, contact_id: UUID) -> bool: ...
+
+    async def count(self, owner_id: UUID) -> int: ...
+
+    async def add(self, owner_id: UUID, contact_id: UUID, created_at: datetime) -> None: ...

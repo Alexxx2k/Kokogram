@@ -54,7 +54,7 @@ class UrlSigner:
         except (TypeError, ValueError) as exc:
             raise AppError(ErrorCode.UNAUTHORIZED) from exc
 
-        if not sig:
+        if not sig or not sig.isascii():
             raise AppError(ErrorCode.UNAUTHORIZED)
 
         now_ts = int(self._clock.now().timestamp())

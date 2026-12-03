@@ -3,17 +3,22 @@ from typing import Tuple
 from urllib.parse import urlparse
 
 
-def validate_url(url: str, allowed_hosts: list[str]) -> Tuple[bool, str | None]:
+def validate_url(
+    url: str, allowed_hosts: list[str], allow_insecure: bool = False
+) -> Tuple[bool, str | None]:
     try:
         parsed = urlparse(url)
     except Exception:
         return False, "invalid_url"
 
-    if parsed.scheme != "https":
-        return False, "invalid_url"
-
-    if parsed.port is not None and parsed.port != 443:
-        return False, "invalid_url"
+    if allow_insecure:
+        if parsed.scheme not in ("http", "https"):
+            return False, "invalid_url"
+    else:
+        if parsed.scheme != "https":
+            return False, "invalid_url"
+        if parsed.port is not None and parsed.port != 443:
+            return False, "invalid_url"
 
     if parsed.username or parsed.password:
         return False, "invalid_url"

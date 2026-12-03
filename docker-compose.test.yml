@@ -9,6 +9,25 @@ services:
     profiles: [full]
     image: kokogram-users
     build: {<<: *service-build, args: {SERVICE: users}}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      s3-init:
+        condition: service_healthy
+    environment:
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: "5432"
+      POSTGRES_USER: ${POSTGRES_USER:-kokogram}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-kokogram}
+      POSTGRES_DB: ${POSTGRES_DB:-kokogram}
+      S3_ENDPOINT_URL: http://seaweedfs:8333
+      S3_REGION: ${S3_REGION:-us-east-1}
+      S3_BUCKET: ${S3_BUCKET:-kokogram}
+      S3_ACCESS_KEY: ${S3_ACCESS_KEY:-}
+      S3_SECRET_KEY: ${S3_SECRET_KEY:-}
+      URL_SIGNING_SECRET: ${URL_SIGNING_SECRET:-kokogram-test-signing-secret}
+      CHATS_SERVICE_URL: http://chats:8000
+      USE_MOCK_CHATS_CLIENT: ${USE_MOCK_CHATS_CLIENT:-false}
   chats:
     profiles: [full]
     image: kokogram-chats
@@ -22,15 +41,41 @@ services:
     image: kokogram-presence
     build: {<<: *service-build, args: {SERVICE: presence}}
   gif:
-    profiles: [full]
+    profiles: [ full ]
     image: kokogram-gif
-    build: {<<: *service-build, args: {SERVICE: gif}}
+    build: { <<: *service-build, args: { SERVICE: gif } }
+    environment:
+      GIPHY_BASE_URL: http://giphy-stub:8080
+      REDIS_URL: redis://redis:6379/0
+      ALLOW_INSECURE_STUB_URLS: "true"
+    depends_on:
+      redis:
+        condition: service_healthy
+      giphy-stub:
+        condition: service_healthy
   gateway:
     profiles: [full]
     image: kokogram-gateway
     build: {<<: *service-build, args: {SERVICE: gateway}}
     ports:
       - "${GATEWAY_PORT:-8000}:8000"
+  web:
+    profiles: [full]
+    image: nginx:1.27-alpine
+    depends_on:
+      gateway:
+        condition: service_healthy
+    ports:
+      - "${WEB_PORT:-8080}:80"
+    volumes:
+      - ./web:/usr/share/nginx/html:ro
+      - ./docker/web.nginx.conf:/etc/nginx/conf.d/default.conf:ro
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q --spider http://127.0.0.1/ || exit 1"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 5s
 
   postgres:
     image: postgres:16
@@ -88,12 +133,72 @@ services:
     command: server -s3 -dir=/data
     ports:
       - "8333:8333"
+      - "127.0.0.1:8888:8888"
     healthcheck:
-      test: ["CMD-SHELL", "wget -q --spider http://127.0.0.1:9333/cluster/status || exit 1"]
+      test: ["CMD-SHELL", "wget -q --spider http://127.0.0.1:9333/cluster/status && wget -q --spider http://127.0.0.1:8333/ || exit 1"]
       interval: 10s
       timeout: 5s
       retries: 10
       start_period: 15s
+
+  s3-init:
+    profiles: *infra-profiles
+    init: true
+    image: kokogram-users
+    build: {<<: *service-build, args: {SERVICE: users}}
+    depends_on:
+      seaweedfs:
+        condition: service_healthy
+    environment:
+      S3_ENDPOINT_URL: http://seaweedfs:8333
+      S3_REGION: ${S3_REGION:-us-east-1}
+      S3_BUCKET: ${S3_BUCKET:-kokogram}
+      # SeaweedFS без настроенной авторизации принимает тестовые ключи.
+      # CreateBucket требует подписанного запроса даже в локальном окружении.
+      AWS_ACCESS_KEY_ID: ${S3_ACCESS_KEY:-kokogram}
+      AWS_SECRET_ACCESS_KEY: ${S3_SECRET_KEY:-kokogram}
+    healthcheck:
+      test: ["CMD", "test", "-f", "/tmp/s3-init-ready"]
+      interval: 2s
+      timeout: 1s
+      retries: 10
+      start_period: 30s
+    command:
+      - python
+      - -c
+      - |
+        import os
+        from contextlib import closing
+        from pathlib import Path
+        import boto3
+        from botocore.config import Config
+        from botocore.exceptions import ClientError
+
+        ready = Path("/tmp/s3-init-ready")
+        ready.unlink(missing_ok=True)
+        region = os.environ["S3_REGION"]
+        bucket = os.environ["S3_BUCKET"]
+        with closing(boto3.client(
+            "s3", endpoint_url=os.environ["S3_ENDPOINT_URL"], region_name=region,
+            config=Config(signature_version="s3v4", s3={"addressing_style": "path"},
+                          connect_timeout=5, read_timeout=15),
+        )) as client:
+            try:
+                client.head_bucket(Bucket=bucket)
+            except ClientError as exc:
+                if exc.response["Error"]["Code"] not in {"404", "NoSuchBucket", "NotFound"}:
+                    raise
+                options = {"Bucket": bucket}
+                if region != "us-east-1":
+                    options["CreateBucketConfiguration"] = {"LocationConstraint": region}
+                try:
+                    client.create_bucket(**options)
+                except ClientError as create_error:
+                    if create_error.response["Error"]["Code"] != "BucketAlreadyOwnedByYou":
+                        raise
+        # Compose --wait в профиле infra ждёт healthcheck контейнера.
+        ready.touch()
+        os.execlp("sleep", "sleep", "infinity")
 
   giphy-stub:
     build: ./tools/giphy-stub
