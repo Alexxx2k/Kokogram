@@ -8,10 +8,9 @@
  *  - Presence subscriptions (`subscribeStatus`, `unsubscribeStatus`) with auto-resubscribe on reconnect
  *  - Exponential backoff reconnection on unexpected disconnects
  *  - Immediate reconnect stop + session cleanup via `notifyUnauthorized` on close code 4401
- *  - Silent no-op when `isMockEnabled() === true`
  */
 
-import { isMockEnabled, notifyUnauthorized } from './api.js';
+import { notifyUnauthorized } from './api.js';
 
 export const WS_CLOSE_UNAUTHORIZED = 4401;
 export const HEARTBEAT_INTERVAL_MS = 25_000;
@@ -65,7 +64,6 @@ export class WsClient {
   /**
    * @param {object} [options]
    * @param {typeof WebSocket} [options.WebSocketImpl]
-   * @param {function(): boolean} [options.isMockEnabledFn]
    * @param {function(): void} [options.onUnauthorized]
    * @param {function(string): string} [options.buildUrl]
    * @param {number} [options.heartbeatIntervalMs]
@@ -76,7 +74,6 @@ export class WsClient {
    */
   constructor(options = {}) {
     this._WebSocketImpl = options.WebSocketImpl || null;
-    this._isMockEnabledFn = options.isMockEnabledFn || isMockEnabled;
     this._onUnauthorized = options.onUnauthorized || notifyUnauthorized;
     this._buildUrl = options.buildUrl || buildDefaultWsUrl;
     this._heartbeatIntervalMs = options.heartbeatIntervalMs ?? HEARTBEAT_INTERVAL_MS;
@@ -108,14 +105,10 @@ export class WsClient {
 
   /**
    * Opens a WebSocket connection using the given session token.
-   * No-op in mock mode or if token is missing.
+   * No-op if token is missing.
    * @param {string|null|undefined} token
    */
   connect(token) {
-    if (this._isMockEnabledFn()) {
-      return;
-    }
-
     const cleanToken = typeof token === 'string' ? token.trim() : '';
     if (!cleanToken) {
       return;
@@ -229,7 +222,7 @@ export class WsClient {
   }
 
   _openSocket() {
-    if (this._isMockEnabledFn() || this._manualDisconnect || !this._token) {
+    if (this._manualDisconnect || !this._token) {
       return;
     }
 
@@ -360,7 +353,7 @@ export class WsClient {
   }
 
   _scheduleReconnect() {
-    if (this._manualDisconnect || !this._token || this._isMockEnabledFn()) {
+    if (this._manualDisconnect || !this._token) {
       return;
     }
 

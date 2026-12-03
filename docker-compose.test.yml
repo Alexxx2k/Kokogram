@@ -32,6 +32,17 @@ services:
     profiles: [full]
     image: kokogram-chats
     build: {<<: *service-build, args: {SERVICE: chats}}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: "5432"
+      POSTGRES_USER: ${POSTGRES_USER:-kokogram}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-kokogram}
+      POSTGRES_DB: ${POSTGRES_DB:-kokogram}
+      USERS_SERVICE_URL: http://users:8000
+      URL_SIGNER_SECRET: ${URL_SIGNING_SECRET:-kokogram-test-signing-secret}
   messages:
     profiles: [full]
     image: kokogram-messages
@@ -40,6 +51,12 @@ services:
     profiles: [full]
     image: kokogram-presence
     build: {<<: *service-build, args: {SERVICE: presence}}
+    depends_on:
+      redis:
+        condition: service_healthy
+    environment:
+      REDIS_URL: redis://redis:6379/0
+      GATEWAY_URL: http://gateway:8000
   gif:
     profiles: [ full ]
     image: kokogram-gif
@@ -57,6 +74,19 @@ services:
     profiles: [full]
     image: kokogram-gateway
     build: {<<: *service-build, args: {SERVICE: gateway}}
+    depends_on:
+      users:
+        condition: service_healthy
+      chats:
+        condition: service_healthy
+      presence:
+        condition: service_healthy
+    environment:
+      USERS_SERVICE_URL: http://users:8000
+      CHATS_SERVICE_URL: http://chats:8000
+      MESSAGES_SERVICE_URL: http://messages:8000
+      GIF_SERVICE_URL: http://gif:8000
+      PRESENCE_SERVICE_URL: http://presence:8000
     ports:
       - "${GATEWAY_PORT:-8000}:8000"
   web:
