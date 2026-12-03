@@ -1,23 +1,21 @@
 from datetime import datetime
 
 from messages.app.models import MemberDTO, MembershipDTO
+from messages.app.ports.chats_client import ChatsClient
+
+CHAT_ID_1 = "11111111-1111-1111-1111-111111111111"
+USER_ID_1 = "22222222-2222-2222-2222-222222222222"
+USER_ID_2 = "33333333-3333-3333-3333-333333333333"
 
 
-class MockChatsClient:
+class MockChatsClient(ChatsClient):
     def __init__(self):
         self._memberships = {
-            "chat-123": {
+            CHAT_ID_1: {
                 "chat_type": "personal",
                 "members": [
-                    MemberDTO(user_id="user-1", role="member", last_read_at=None),
-                    MemberDTO(user_id="user-2", role="member", last_read_at=None),
-                ],
-            },
-            "group-456": {
-                "chat_type": "group",
-                "members": [
-                    MemberDTO(user_id="user-1", role="owner", last_read_at=None),
-                    MemberDTO(user_id="user-3", role="member", last_read_at=None),
+                    MemberDTO(user_id=USER_ID_1, role="member", last_read_at=None),
+                    MemberDTO(user_id=USER_ID_2, role="member", last_read_at=None),
                 ],
             },
         }
