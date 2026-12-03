@@ -1,29 +1,31 @@
 import json
-import redis.asyncio as redis
 from typing import List
-from messages.app.models import MessageDTO
-from messages.app.ports.recent_messages_cache import RecentMessagesCache
 
-class RedisRecentMessagesCache(RecentMessagesCache):
-    def __init__(self, redis_client: redis.Redis, ttl_seconds: int = 300):
-        self.client = redis_client
+import redis.asyncio as redis
+
+from messages.app.models import MessageDTO
+
+
+class RedisRecentMessagesCache:
+    def __init__(self, client: redis.Redis, ttl_seconds: int):
+        self.client = client
         self.ttl = ttl_seconds
 
-    async def get(self, chat_id: str) -> List[MessageDTO] | None:
-        key = f"recent:{chat_id}"
-        data = await self.client.get(key)
-        if not data:
+    async def get(self, chat_id: str) -> List[dict] | None:
+        data = await self.client.get(f"recent:{chat_id}")
+        if data is None:
             return None
-        raw_list = json.loads(data)
-        return [MessageDTO(**m) for m in raw_list]
+        return json.loads(data)
 
     async def set(self, chat_id: str, messages: List[MessageDTO]) -> None:
-        key = f"recent:{chat_id}"
-        clean_messages = []
+        # Сохраняем «сырые» данные с is_reply и reply_to_id, но без ссылок и статусов
+        raw = []
         for m in messages:
-            m_copy = m.model_copy(update={"status": None})
-            clean_messages.append(m_copy.model_dump(mode="json"))
-        await self.client.set(key, json.dumps(clean_messages), ex=self.ttl)
+            d = m.model_dump(mode="json")
+            d["is_reply"] = m.is_reply
+            d["reply_to_id"] = m.reply_to_id
+            raw.append(d)
+        await self.client.set(f"recent:{chat_id}", json.dumps(raw), ex=self.ttl)
 
     async def invalidate(self, chat_id: str) -> None:
         await self.client.delete(f"recent:{chat_id}")

@@ -62,7 +62,15 @@ async def send_message_with_file(
         reply_to_id=reply_to_id,
     )
 
-    return await service.send_message(chat_id, user_id, request, file=file)
+    file_bytes = await file.read()
+    return await service.send_message(
+        chat_id,
+        user_id,
+        request,
+        file_bytes=file_bytes,
+        file_name=file.filename,
+        file_content_type=file.content_type,
+    )
 
 
 @router.get("/chats/{chat_id}/messages", response_model=MessageListResponse)

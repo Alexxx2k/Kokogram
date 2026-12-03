@@ -1,5 +1,7 @@
-from typing import Protocol, List
+from typing import List, Protocol
+
 from messages.app.models import MessageDTO
+
 
 class RecentMessagesCache(Protocol):
     async def get(self, chat_id: str) -> List[MessageDTO] | None: ...

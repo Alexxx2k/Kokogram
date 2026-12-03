@@ -14,7 +14,7 @@ class Settings(BaseSettings):
     S3_ACCESS_KEY: str = ""
     S3_SECRET_KEY: str = ""
 
-    URL_SIGNER_SECRET: str = "kokogram-test-signing-secret"
+    URL_SIGNING_SECRET: str = "kokogram-test-signing-secret"
 
     REDIS_URL: str = "redis://localhost:6379/0"
     RECENT_CACHE_TTL: int = 300

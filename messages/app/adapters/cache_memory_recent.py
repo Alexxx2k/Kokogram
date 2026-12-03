@@ -1,6 +1,8 @@
 from typing import List
+
 from messages.app.models import MessageDTO
 from messages.app.ports.recent_messages_cache import RecentMessagesCache
+
 
 class MemoryRecentMessagesCache(RecentMessagesCache):
     def __init__(self):

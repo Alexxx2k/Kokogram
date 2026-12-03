@@ -4,29 +4,6 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 
-class AttachmentDTO(BaseModel):
-    kind: Literal["file", "gif"]
-    url: str | None = None
-    preview_url: str | None = None
-    storage_key: str | None = None
-    preview_key: str | None = None
-    file_name: str | None = None
-    mime_type: str | None = None
-    size_bytes: int | None = None
-
-
-class MemberDTO(BaseModel):
-    user_id: str
-    role: str
-    last_read_at: datetime | None = None
-
-
-class MembershipDTO(BaseModel):
-    is_member: bool
-    chat_type: str
-    members: list[MemberDTO] = []
-
-
 class EntityDTO(BaseModel):
     type: Literal["bold", "italic", "strike"]
     offset: int = Field(ge=0)
@@ -52,6 +29,17 @@ class ReplyToDTO(BaseModel):
     deleted: bool = False
 
 
+class AttachmentDTO(BaseModel):
+    kind: Literal["file", "gif"]
+    url: str | None = None
+    preview_url: str | None = None
+    storage_key: str | None = Field(default=None, exclude=True)
+    preview_key: str | None = Field(default=None, exclude=True)
+    file_name: str | None = None
+    mime_type: str | None = None
+    size_bytes: int | None = None
+
+
 class MessageDTO(BaseModel):
     id: str
     chat_id: str
@@ -71,3 +59,15 @@ class MessageDTO(BaseModel):
 class MessageListResponse(BaseModel):
     items: list[MessageDTO]
     next_cursor: str | None = None
+
+
+class MemberDTO(BaseModel):
+    user_id: str
+    role: str
+    last_read_at: datetime | None = None
+
+
+class MembershipDTO(BaseModel):
+    is_member: bool
+    chat_type: str
+    members: list[MemberDTO] = []
