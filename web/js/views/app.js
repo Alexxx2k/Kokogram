@@ -1101,7 +1101,6 @@ export function initAppView() {
         state.contacts.push(addedUser);
         state.contactIds.add(addedUser.id);
       }
-      state.contactsLoaded = true;
 
       syncPresenceSubscriptions();
       renderSearchResult();
@@ -1145,7 +1144,6 @@ export function initAppView() {
           state.blocks.push(knownUser);
         }
       }
-      state.blocksLoaded = true;
 
       // F_Block_6: blocking does not remove from contacts
       renderUserProfileModal();
@@ -1166,7 +1164,6 @@ export function initAppView() {
 
       state.blockedIds.delete(userId);
       state.blocks = state.blocks.filter((u) => u.id !== userId);
-      state.blocksLoaded = true;
 
       renderUserProfileModal();
       renderContactsModal();
