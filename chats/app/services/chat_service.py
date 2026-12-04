@@ -1,6 +1,5 @@
 import logging
 from datetime import UTC, datetime
-from typing import Any
 from uuid import UUID
 
 from kokogram_shared.clock import Clock
@@ -8,8 +7,8 @@ from kokogram_shared.errors import AppError, ErrorCode, ValidationReason
 from kokogram_shared.ids import IdGenerator
 from kokogram_shared.url_signer import UrlSigner
 
+from chats.app.config import DEFAULT_AVATAR_MAX_BYTES
 from chats.app.domain import (
-    ChatEvent,
     ChatRecord,
     ChatType,
     ChatView,
@@ -18,14 +17,28 @@ from chats.app.domain import (
     MemberRole,
     PersonalChatCreateResult,
 )
+from chats.app.ports.avatar_storage import AvatarFile, AvatarInspector, AvatarStorage
 from chats.app.ports.chat_repository import ChatRepository
 from chats.app.ports.event_publisher import EventPublisher
 from chats.app.ports.member_repository import MemberRepository
 from chats.app.ports.users_client import UsersClient
-from chats.app.services._helpers import build_chat_view, make_direct_key
+from chats.app.services._helpers import (
+    build_chat_view,
+    delete_group_avatar_best_effort,
+    make_direct_key,
+    require_group_chat,
+)
+from chats.app.services.chat_events import ChatEvents
 from chats.app.services.role_policy import RolePolicy
 
 logger = logging.getLogger(__name__)
+
+
+def _require_group_avatar_editor(member: MemberRecord | None) -> MemberRole:
+    if member is None:
+        raise AppError(ErrorCode.FORBIDDEN)
+    RolePolicy.require_edit_group(member.role)
+    return member.role
 
 
 class ChatService:
@@ -38,14 +51,20 @@ class ChatService:
         clock: Clock,
         id_generator: IdGenerator,
         url_signer: UrlSigner | None = None,
+        avatar_storage: AvatarStorage | None = None,
+        avatar_inspector: AvatarInspector | None = None,
+        avatar_max_bytes: int = DEFAULT_AVATAR_MAX_BYTES,
     ) -> None:
         self._chat_repo = chat_repo
         self._member_repo = member_repo
         self._users_client = users_client
-        self._event_publisher = event_publisher
+        self._events = ChatEvents(event_publisher, clock, id_generator)
         self._clock = clock
         self._id_generator = id_generator
         self._url_signer = url_signer
+        self._avatar_storage = avatar_storage
+        self._avatar_inspector = avatar_inspector
+        self._avatar_max_bytes = avatar_max_bytes
 
     async def open_or_create_personal_chat(
         self,
@@ -62,7 +81,7 @@ class ChatService:
 
         chat, created = await self._create_personal_record(current_user_id, target_user_id)
         if created:
-            await self._publish_chat_event(
+            await self._events.publish(
                 "chat.created",
                 chat_id=chat.id,
                 recipient_ids=[current_user_id, target_user_id],
@@ -88,7 +107,7 @@ class ChatService:
 
         chat, created = await self._create_personal_record(user_a, user_b)
         if created:
-            await self._publish_chat_event(
+            await self._events.publish(
                 "chat.created",
                 chat_id=chat.id,
                 recipient_ids=[user_a, user_b],
@@ -116,7 +135,7 @@ class ChatService:
             joined_at=now,
         )
         saved = await self._chat_repo.create_group(chat, owner)
-        await self._publish_chat_event(
+        await self._events.publish(
             "chat.created",
             chat_id=saved.id,
             recipient_ids=[creator_id],
@@ -150,7 +169,7 @@ class ChatService:
             raise AppError(ErrorCode.NOT_FOUND)
 
         members = await self._member_repo.list_members(chat_id)
-        await self._publish_chat_event(
+        await self._events.publish(
             "chat.updated",
             chat_id=chat_id,
             recipient_ids=[m.user_id for m in members],
@@ -162,27 +181,96 @@ class ChatService:
         )
 
     async def delete_group_chat(self, current_user_id: UUID, chat_id: UUID) -> None:
-        chat = await self._chat_repo.get_by_id(chat_id)
-        if chat is None:
-            raise AppError(ErrorCode.NOT_FOUND)
-        if chat.type != ChatType.GROUP:
-            raise AppError(ErrorCode.FORBIDDEN)
+        async with self._chat_repo.lock_chat(chat_id) as membership:
+            if membership.chat.type != ChatType.GROUP:
+                raise AppError(ErrorCode.FORBIDDEN)
+            members = await membership.list_members()
+            role = next(
+                (member.role for member in members if member.user_id == current_user_id), None
+            )
+            RolePolicy.require_delete_group(role)
+            avatar_key = membership.chat.avatar_key
+            await membership.delete_chat()
 
-        member = await self._member_repo.get_member(chat_id, current_user_id)
-        RolePolicy.require_delete_group(member.role if member is not None else None)
-
-        members = await self._member_repo.list_members(chat_id)
-        recipient_ids = [m.user_id for m in members]
-
-        deleted = await self._chat_repo.delete(chat_id)
-        if not deleted:
-            raise AppError(ErrorCode.NOT_FOUND)
-
-        await self._publish_chat_event(
+        await self._events.publish(
             "chat.deleted",
             chat_id=chat_id,
-            recipient_ids=recipient_ids,
+            recipient_ids=[member.user_id for member in members],
         )
+        await delete_group_avatar_best_effort(self._avatar_storage, avatar_key)
+
+    async def upload_group_avatar(
+        self, current_user_id: UUID, chat_id: UUID, data: bytes
+    ) -> ChatView:
+        require_group_chat(await self._chat_repo.get_by_id(chat_id))
+        member = await self._member_repo.get_member(chat_id, current_user_id)
+        _require_group_avatar_editor(member)
+        if len(data) > self._avatar_max_bytes:
+            raise AppError(ErrorCode.FILE_TOO_LARGE)
+
+        storage = self._avatar_storage
+        inspector = self._avatar_inspector
+        if storage is None or inspector is None or self._url_signer is None:
+            raise AppError(ErrorCode.SERVICE_UNAVAILABLE)
+        content_type = await inspector.content_type(data)
+        key = f"avatars/groups/{chat_id}/{self._id_generator.new_id()}"
+        try:
+            await storage.put(key, AvatarFile(data=data, content_type=content_type))
+        except Exception:
+            await delete_group_avatar_best_effort(storage, key)
+            raise
+
+        try:
+            async with self._chat_repo.lock_chat(chat_id) as membership:
+                require_group_chat(membership.chat)
+                members = await membership.list_members()
+                actor = next((item for item in members if item.user_id == current_user_id), None)
+                role = _require_group_avatar_editor(actor)
+                previous_key = membership.chat.avatar_key
+                updated = await membership.update_avatar_key(key)
+        except Exception:
+            # если связь с бд пропала во время коммита, проверяем, успел ли сохраниться ключ
+            await self._delete_unreferenced_avatar(chat_id, key)
+            raise
+
+        await self._events.publish("chat.updated", chat_id, (item.user_id for item in members))
+        await delete_group_avatar_best_effort(storage, previous_key)
+        return build_chat_view(chat=updated, my_role=role, url_signer=self._url_signer)
+
+    async def get_group_avatar(
+        self, chat_id: UUID, expires: str | None, sig: str | None
+    ) -> AvatarFile:
+        if expires is None or sig is None:
+            raise AppError(ErrorCode.UNAUTHORIZED)
+        if self._url_signer is None or self._avatar_storage is None:
+            raise AppError(ErrorCode.SERVICE_UNAVAILABLE)
+        self._url_signer.verify(f"/chats/{chat_id}/avatar", expires=expires, sig=sig)
+
+        key = await self._get_group_avatar_key(chat_id)
+        try:
+            return await self._avatar_storage.get(key)
+        except AppError as exc:
+            if exc.code != ErrorCode.NOT_FOUND:
+                raise
+            current_key = await self._get_group_avatar_key(chat_id)
+            if current_key == key:
+                raise
+            return await self._avatar_storage.get(current_key)
+
+    async def _get_group_avatar_key(self, chat_id: UUID) -> str:
+        chat = await self._chat_repo.get_by_id(chat_id)
+        if chat is None or chat.type != ChatType.GROUP or not chat.avatar_key:
+            raise AppError(ErrorCode.NOT_FOUND)
+        return chat.avatar_key
+
+    async def _delete_unreferenced_avatar(self, chat_id: UUID, key: str) -> None:
+        try:
+            chat = await self._chat_repo.get_by_id(chat_id)
+        except Exception:
+            logger.warning("Не удалось проверить ключ аватара группы %s", chat_id, exc_info=True)
+            return
+        if chat is None or chat.avatar_key != key:
+            await delete_group_avatar_best_effort(self._avatar_storage, key)
 
     async def update_last_read(
         self,
@@ -236,35 +324,3 @@ class ChatService:
             ),
         )
         return await self._chat_repo.get_or_create_personal(chat, members)
-
-    async def _publish_chat_event(
-        self,
-        event_type: str,
-        chat_id: UUID,
-        recipient_ids: list[UUID],
-        extra_payload: dict[str, Any] | None = None,
-    ) -> None:
-        payload: dict[str, Any] = {
-            "chat_id": str(chat_id),
-            "recipient_ids": [str(uid) for uid in recipient_ids],
-        }
-        if extra_payload:
-            payload.update(extra_payload)
-
-        event = ChatEvent(
-            event_id=self._id_generator.new_id(),
-            type=event_type,
-            occurred_at=self._clock.now(),
-            payload=payload,
-        )
-        try:
-            await self._event_publisher.publish(event)
-        except Exception as exc:
-            error_code = str(exc.code) if isinstance(exc, AppError) else None
-            logger.warning(
-                "Не удалось опубликовать событие %s для чата %s: %s",
-                event_type,
-                chat_id,
-                exc,
-                extra={"event_id": str(event.event_id), "error_code": error_code},
-            )

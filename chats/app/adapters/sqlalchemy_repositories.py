@@ -1,5 +1,5 @@
-from collections.abc import Iterator
-from contextlib import contextmanager
+from collections.abc import AsyncIterator, Iterator
+from contextlib import asynccontextmanager, contextmanager
 from datetime import datetime
 from uuid import UUID
 
@@ -17,7 +17,7 @@ from sqlalchemy.exc import (
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from chats.app.adapters.sqlalchemy_models import ChatMemberModel, ChatModel
-from chats.app.domain import ChatRecord, MemberRecord
+from chats.app.domain import ChatRecord, MemberRecord, MemberRole
 
 
 def _extract_constraint_name(exc: IntegrityError) -> str | None:
@@ -35,18 +35,8 @@ def _extract_constraint_name(exc: IntegrityError) -> str | None:
     return None
 
 
-def _is_direct_key_conflict(exc: IntegrityError) -> bool:
-    constraint = _extract_constraint_name(exc)
-    if constraint == "uq_chats_direct_key":
-        return True
-    return "uq_chats_direct_key" in str(exc.orig)
-
-
-def _is_user_fk_violation(exc: IntegrityError) -> bool:
-    constraint = _extract_constraint_name(exc)
-    if constraint == "fk_chat_members_user_id_users":
-        return True
-    return "fk_chat_members_user_id_users" in str(exc.orig)
+def _violates_constraint(exc: IntegrityError, name: str) -> bool:
+    return _extract_constraint_name(exc) == name or name in str(exc.orig)
 
 
 @contextmanager
@@ -57,9 +47,88 @@ def _translate_db_unavailable() -> Iterator[None]:
         raise AppError(ErrorCode.SERVICE_UNAVAILABLE) from exc
 
 
+async def _list_chat_members(session: AsyncSession, chat_id: UUID) -> list[MemberRecord]:
+    stmt = (
+        select(ChatMemberModel)
+        .where(ChatMemberModel.chat_id == chat_id)
+        .order_by(ChatMemberModel.joined_at.asc(), ChatMemberModel.user_id.asc())
+    )
+    rows = (await session.scalars(stmt)).all()
+    return [row.to_domain() for row in rows]
+
+
+class _SqlAlchemyChatMembership:
+    def __init__(self, session: AsyncSession, chat_row: ChatModel) -> None:
+        self._session = session
+        self._chat_row = chat_row
+        self.chat = chat_row.to_domain()
+
+    async def list_members(self) -> list[MemberRecord]:
+        return await _list_chat_members(self._session, self.chat.id)
+
+    async def add_member(self, member: MemberRecord) -> MemberRecord:
+        if member.chat_id != self.chat.id:
+            raise AppError(ErrorCode.NOT_FOUND)
+        self._session.add(
+            ChatMemberModel(
+                chat_id=self.chat.id,
+                user_id=member.user_id,
+                role=str(member.role),
+                joined_at=member.joined_at,
+                last_read_at=member.last_read_at,
+            )
+        )
+        try:
+            await self._session.flush()
+        except IntegrityError as exc:
+            if _violates_constraint(exc, "pk_chat_members"):
+                raise AppError(ErrorCode.ALREADY_MEMBER) from exc
+            if _violates_constraint(exc, "fk_chat_members_user_id_users"):
+                raise AppError(ErrorCode.NOT_FOUND) from exc
+            raise
+        return member
+
+    async def update_role(self, user_id: UUID, role: MemberRole) -> MemberRecord:
+        stmt = (
+            update(ChatMemberModel)
+            .where(ChatMemberModel.chat_id == self.chat.id, ChatMemberModel.user_id == user_id)
+            .values(role=str(role))
+            .returning(ChatMemberModel)
+        )
+        row = await self._session.scalar(stmt)
+        if row is None:
+            raise AppError(ErrorCode.NOT_FOUND)
+        return row.to_domain()
+
+    async def remove_member(self, user_id: UUID) -> None:
+        stmt = delete(ChatMemberModel).where(
+            ChatMemberModel.chat_id == self.chat.id, ChatMemberModel.user_id == user_id
+        )
+        result = await self._session.execute(stmt)
+        if not result.rowcount:
+            raise AppError(ErrorCode.NOT_FOUND)
+
+    async def delete_chat(self) -> None:
+        await self._session.delete(self._chat_row)
+
+    async def update_avatar_key(self, avatar_key: str) -> ChatRecord:
+        self._chat_row.avatar_key = avatar_key
+        self.chat = self._chat_row.to_domain()
+        return self.chat
+
+
 class SqlAlchemyChatRepository:
     def __init__(self, session_factory: async_sessionmaker[AsyncSession]) -> None:
         self._session_factory = session_factory
+
+    @asynccontextmanager
+    async def lock_chat(self, chat_id: UUID) -> AsyncIterator[_SqlAlchemyChatMembership]:
+        with _translate_db_unavailable():
+            async with self._session_factory() as session, session.begin():
+                chat = await session.get(ChatModel, chat_id, with_for_update=True)
+                if chat is None:
+                    raise AppError(ErrorCode.NOT_FOUND)
+                yield _SqlAlchemyChatMembership(session, chat)
 
     async def create_group(self, chat: ChatRecord, owner_member: MemberRecord) -> ChatRecord:
         with _translate_db_unavailable():
@@ -87,7 +156,7 @@ class SqlAlchemyChatRepository:
                         result = chat_row.to_domain()
                     return result
             except IntegrityError as exc:
-                if _is_user_fk_violation(exc):
+                if _violates_constraint(exc, "fk_chat_members_user_id_users"):
                     raise AppError(ErrorCode.NOT_FOUND) from exc
                 raise
 
@@ -129,11 +198,11 @@ class SqlAlchemyChatRepository:
                         result = chat_row.to_domain()
                     return result, True
             except IntegrityError as exc:
-                if _is_direct_key_conflict(exc):
+                if _violates_constraint(exc, "uq_chats_direct_key"):
                     winner = await self.get_by_direct_key(chat.direct_key)
                     if winner is not None:
                         return winner, False
-                if _is_user_fk_violation(exc):
+                if _violates_constraint(exc, "fk_chat_members_user_id_users"):
                     raise AppError(ErrorCode.NOT_FOUND) from exc
                 raise
 
@@ -203,13 +272,7 @@ class SqlAlchemyMemberRepository:
     async def list_members(self, chat_id: UUID) -> list[MemberRecord]:
         with _translate_db_unavailable():
             async with self._session_factory() as session:
-                stmt = (
-                    select(ChatMemberModel)
-                    .where(ChatMemberModel.chat_id == chat_id)
-                    .order_by(ChatMemberModel.joined_at.asc(), ChatMemberModel.user_id.asc())
-                )
-                rows = (await session.scalars(stmt)).all()
-                return [row.to_domain() for row in rows]
+                return await _list_chat_members(session, chat_id)
 
     async def update_last_read(self, chat_id: UUID, user_id: UUID, last_read_at: datetime) -> bool:
         with _translate_db_unavailable():

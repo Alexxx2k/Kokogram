@@ -1,9 +1,10 @@
 from datetime import datetime
+from typing import Literal
 from uuid import UUID
 
 from pydantic import AwareDatetime, BaseModel
 
-from chats.app.domain import ChatType, ChatView, MemberRole, MembershipInfo, UserProfile
+from chats.app.domain import ChatMember, ChatType, ChatView, MemberRole, MembershipInfo, UserProfile
 
 
 class UserResponse(BaseModel):
@@ -46,6 +47,30 @@ class ChatResponse(BaseModel):
 
 class ChatListResponse(BaseModel):
     items: list[ChatResponse]
+
+
+class ChatMemberResponse(BaseModel):
+    user: UserResponse
+    role: MemberRole
+    joined_at: datetime
+
+    @classmethod
+    def from_domain(cls, member: ChatMember) -> "ChatMemberResponse":
+        return cls(
+            user=UserResponse.from_domain(member.user), role=member.role, joined_at=member.joined_at
+        )
+
+
+class ChatMemberListResponse(BaseModel):
+    items: list[ChatMemberResponse]
+
+
+class AddChatMemberRequest(BaseModel):
+    user_id: UUID
+
+
+class ChangeChatMemberRoleRequest(BaseModel):
+    role: Literal["admin", "member"]
 
 
 class CreatePersonalChatRequest(BaseModel):

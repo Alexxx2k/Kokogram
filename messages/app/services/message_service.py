@@ -1,9 +1,12 @@
+import io
 import logging
 from typing import Literal
 
-from kokogram_shared import AppError, Clock, ErrorCode, IdGenerator
+from kokogram_shared import AppError, Clock, ErrorCode, IdGenerator, UrlSigner
+from PIL import Image
 
 from messages.app.models import (
+    AttachmentDTO,
     EditMessageRequest,
     MembershipDTO,
     MessageDTO,
@@ -12,7 +15,10 @@ from messages.app.models import (
 )
 from messages.app.ports.chats_client import ChatsClient
 from messages.app.ports.event_publisher import EventPublisher
+from messages.app.ports.file_storage import FileStorage
+from messages.app.ports.gif_client import GifClient
 from messages.app.ports.message_repo import MessageRepository
+from messages.app.ports.recent_messages_cache import RecentMessagesCache
 from messages.app.ports.users_client import UsersClient
 from messages.app.services.message_policy import MessagePolicy
 
@@ -25,26 +31,50 @@ class MessageService:
         repo: MessageRepository,
         chats_client: ChatsClient,
         users_client: UsersClient,
+        gif_client: GifClient,
         publisher: EventPublisher,
         policy: MessagePolicy,
         id_generator: IdGenerator,
         clock: Clock,
+        file_storage: FileStorage,
+        url_signer: UrlSigner,
+        recent_cache: RecentMessagesCache,
     ):
         self.repo = repo
         self.chats_client = chats_client
         self.users_client = users_client
+        self.gif_client = gif_client
         self.publisher = publisher
         self.policy = policy
         self.id_generator = id_generator
         self.clock = clock
+        self.file_storage = file_storage
+        self.url_signer = url_signer
+        self.recent_cache = recent_cache
 
     def _get_recipient_ids(self, membership: MembershipDTO) -> list[str]:
         return [m.user_id for m in membership.members]
 
     async def send_message(
-        self, chat_id: str, user_id: str, request: SendMessageRequest
+        self,
+        chat_id: str,
+        user_id: str,
+        request: SendMessageRequest,
+        file_bytes: bytes | None = None,
+        file_name: str | None = None,
+        file_content_type: str | None = None,
     ) -> MessageDTO:
-        self.policy.validate_content(request.text, request.entities)
+        if file_bytes is not None and request.gif_url:
+            raise AppError(
+                ErrorCode.VALIDATION_ERROR,
+                details=[{"field": "file", "reason": "cannot_send_file_and_gif_together"}],
+            )
+
+        self.policy.validate_content(
+            request.text,
+            request.entities,
+            has_attachment=bool(file_bytes is not None or request.gif_url),
+        )
 
         membership = await self.chats_client.check_membership(chat_id, user_id)
         if not membership.is_member:
@@ -94,29 +124,109 @@ class MessageService:
             reply_to_id=request.reply_to_id,
         )
 
-        await self.repo.save(message)
+        if file_bytes is not None:
+            if len(file_bytes) > 52428800:
+                raise AppError(ErrorCode.FILE_TOO_LARGE)
 
+            prefix = f"chats/{chat_id}/{message.id}/"
+            storage_key = f"{prefix}{file_name}"
+            content_type = file_content_type or "application/octet-stream"
+            await self.file_storage.upload(storage_key, file_bytes, content_type)
+
+            preview_key = None
+            if file_content_type and file_content_type.startswith("image/"):
+                try:
+                    img = Image.open(io.BytesIO(file_bytes))
+                    if img.mode not in ("RGB", "L"):
+                        img = img.convert("RGB")
+                    img.thumbnail((300, 300))
+                    img_bytes = io.BytesIO()
+                    img.save(img_bytes, format="JPEG")
+                    preview_key = f"{prefix}preview.jpg"
+                    await self.file_storage.upload(preview_key, img_bytes.getvalue(), "image/jpeg")
+                except Exception:
+                    logger.warning("preview_generation_failed", exc_info=True)
+
+            message.attachment = AttachmentDTO(
+                kind="file",
+                storage_key=storage_key,
+                preview_key=preview_key,
+                file_name=file_name,
+                mime_type=file_content_type,
+                size_bytes=len(file_bytes),
+            )
+        elif request.gif_url:
+            gif_check = await self.gif_client.check_gif(request.gif_url)
+            if not gif_check.get("valid"):
+                reason = gif_check.get("reason")
+                if reason == "file_too_large":
+                    raise AppError(ErrorCode.FILE_TOO_LARGE)
+                raise AppError(
+                    ErrorCode.VALIDATION_ERROR,
+                    details=[{"field": "gif_url", "reason": "gif_invalid"}],
+                )
+            message.attachment = AttachmentDTO(
+                kind="gif",
+                url=request.gif_url,
+            )
+
+        await self.repo.save(message)
         logger.info(
             "message_created",
-            extra={
-                "message_id": message.id,
-                "chat_id": chat_id,
-                "sender_id": user_id,
-            },
+            extra={"message_id": message.id, "chat_id": chat_id, "sender_id": user_id},
         )
 
-        message = await self._attach_reply_info(message)
+        await self.recent_cache.invalidate(chat_id)
+        await self._attach_attachment_urls(message)
+        await self._populate_reply_to(message)
 
         recipient_ids = self._get_recipient_ids(membership)
-        await self.publisher.publish(
-            "message.created",
-            {
-                "message": message.model_dump(mode="json"),
-                "recipient_ids": recipient_ids,
-            },
-        )
+        await self.publisher.publish_message_created(message, recipient_ids)
 
         return message
+
+    async def get_message_by_id(self, message_id: str, user_id: str | None = None) -> MessageDTO:
+        message = await self.repo.get_by_id(message_id)
+        if not message:
+            raise AppError(ErrorCode.NOT_FOUND)
+
+        if user_id:
+            if await self.repo.is_hidden_for_user(message_id, user_id):
+                raise AppError(ErrorCode.NOT_FOUND)
+
+            membership = await self.chats_client.check_membership(message.chat_id, user_id)
+            if not membership.is_member:
+                raise AppError(ErrorCode.NOT_MEMBER)
+            await self._populate_status(message, user_id, membership)
+
+        await self._populate_reply_to(message)
+        await self._attach_attachment_urls(message)
+        return message
+
+    async def get_attachment_content(
+        self, message_id: str, preview: bool = False
+    ) -> tuple[bytes, str]:
+        message = await self.repo.get_by_id(message_id)
+        if not message or not message.attachment:
+            raise AppError(ErrorCode.NOT_FOUND)
+
+        if preview and not message.attachment.preview_key:
+            raise AppError(ErrorCode.NOT_FOUND)
+
+        key = message.attachment.preview_key if preview else message.attachment.storage_key
+        if not key:
+            raise AppError(ErrorCode.NOT_FOUND)
+
+        content = await self.file_storage.download(key)
+        if not content:
+            raise AppError(ErrorCode.NOT_FOUND)
+
+        mime_type = (
+            "image/jpeg"
+            if preview
+            else (message.attachment.mime_type or "application/octet-stream")
+        )
+        return content, mime_type
 
     async def get_history(
         self, chat_id: str, user_id: str, limit: int, before: str | None
@@ -129,11 +239,26 @@ class MessageService:
             )
             raise AppError(ErrorCode.NOT_MEMBER)
 
-        messages, next_cursor = await self.repo.get_history(chat_id, user_id, limit, before)
+        if before is None and limit == 30:
+            cached = await self.recent_cache.get(chat_id)
+            if cached is not None:
+                logger.info("history_cache_hit", extra={"chat_id": chat_id})
+                raw_messages, next_cursor = cached
+            else:
+                raw_messages, next_cursor = await self.repo.get_recent_raw(chat_id, limit)
+                await self.recent_cache.set(chat_id, raw_messages, next_cursor)
+
+            hidden_ids = await self.repo.get_hidden_message_ids(
+                user_id, [m.id for m in raw_messages]
+            )
+            messages = [m for m in raw_messages if m.id not in hidden_ids]
+        else:
+            messages, next_cursor = await self.repo.get_history(chat_id, user_id, limit, before)
 
         for msg in messages:
             await self._populate_reply_to(msg)
             await self._populate_status(msg, user_id, membership)
+            await self._attach_attachment_urls(msg)
 
         return messages, next_cursor
 
@@ -150,15 +275,13 @@ class MessageService:
         except AppError as e:
             logger.warning(
                 "edit_failed",
-                extra={
-                    "message_id": message_id,
-                    "user_id": user_id,
-                    "error": str(e),
-                },
+                extra={"message_id": message_id, "user_id": user_id, "error": str(e)},
             )
             raise
 
-        self.policy.validate_content(request.text, request.entities)
+        self.policy.validate_content(
+            request.text, request.entities, has_attachment=message.attachment is not None
+        )
 
         updated_message = message.model_copy(
             update={
@@ -169,25 +292,21 @@ class MessageService:
         )
 
         await self.repo.save(updated_message)
-
         logger.info(
             "message_edited",
             extra={"message_id": message_id, "user_id": user_id},
         )
 
+        await self.recent_cache.invalidate(message.chat_id)
+
         membership = await self.chats_client.check_membership(message.chat_id, user_id)
 
-        updated_message = await self._attach_reply_info(updated_message)
+        await self._populate_reply_to(updated_message)
         await self._populate_status(updated_message, user_id, membership)
+        await self._attach_attachment_urls(updated_message)
 
         recipient_ids = self._get_recipient_ids(membership)
-        await self.publisher.publish(
-            "message.edited",
-            {
-                "message": updated_message.model_dump(mode="json"),
-                "recipient_ids": recipient_ids,
-            },
-        )
+        await self.publisher.publish_message_edited(updated_message, recipient_ids)
 
         return updated_message
 
@@ -209,23 +328,21 @@ class MessageService:
 
         if scope == "all":
             await self.repo.mark_deleted_for_all(message_id)
-
             logger.info(
                 "message_deleted_for_all",
                 extra={"message_id": message_id, "user_id": user_id},
             )
 
+            if message.attachment and message.attachment.storage_key:
+                prefix = f"chats/{message.chat_id}/{message_id}/"
+                await self.file_storage.delete_prefix(prefix)
+
+            await self.recent_cache.invalidate(message.chat_id)
+
             membership = await self.chats_client.check_membership(message.chat_id, user_id)
             recipient_ids = self._get_recipient_ids(membership)
 
-            await self.publisher.publish(
-                "message.deleted",
-                {
-                    "chat_id": message.chat_id,
-                    "message_id": message.id,
-                    "recipient_ids": recipient_ids,
-                },
-            )
+            await self.publisher.publish_message_deleted(message_id, message.chat_id, recipient_ids)
         elif scope == "me":
             await self.repo.hide_for_user(message_id, user_id)
             logger.info(
@@ -257,15 +374,19 @@ class MessageService:
 
         recipient_ids = self._get_recipient_ids(membership)
 
-        await self.publisher.publish(
-            "message.read",
-            {
-                "chat_id": chat_id,
-                "reader_id": user_id,
-                "last_read_at": last_read_at.isoformat(),
-                "recipient_ids": recipient_ids,
-            },
-        )
+        await self.publisher.publish_message_read(chat_id, user_id, last_read_at, recipient_ids)
+
+    async def _attach_attachment_urls(self, message: MessageDTO) -> None:
+        if not message.attachment:
+            return
+
+        if message.attachment.kind == "file":
+            path = f"/api/v1/messages/{message.id}/attachment"
+            message.attachment.url = self.url_signer.sign(path)
+            if message.attachment.preview_key:
+                message.attachment.preview_url = self.url_signer.sign(
+                    path, extra={"preview": "true"}
+                )
 
     async def _populate_reply_to(self, message: MessageDTO) -> None:
         if not message.is_reply:
@@ -293,10 +414,6 @@ class MessageService:
                 text_preview=text_preview,
                 deleted=False,
             )
-
-    async def _attach_reply_info(self, message: MessageDTO) -> MessageDTO:
-        await self._populate_reply_to(message)
-        return message
 
     async def _populate_status(
         self, message: MessageDTO, current_user_id: str, membership: MembershipDTO

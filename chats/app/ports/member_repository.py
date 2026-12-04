@@ -2,7 +2,24 @@ from datetime import datetime
 from typing import Protocol
 from uuid import UUID
 
-from chats.app.domain import MemberRecord
+from chats.app.domain import ChatRecord, MemberRecord, MemberRole
+
+
+class ChatMembership(Protocol):
+    @property
+    def chat(self) -> ChatRecord: ...
+
+    async def list_members(self) -> list[MemberRecord]: ...
+
+    async def add_member(self, member: MemberRecord) -> MemberRecord: ...
+
+    async def update_role(self, user_id: UUID, role: MemberRole) -> MemberRecord: ...
+
+    async def remove_member(self, user_id: UUID) -> None: ...
+
+    async def update_avatar_key(self, avatar_key: str) -> ChatRecord: ...
+
+    async def delete_chat(self) -> None: ...
 
 
 class MemberRepository(Protocol):
