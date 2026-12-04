@@ -149,16 +149,107 @@ export function initAppView() {
     return state.onlineStatuses.get(userId) === true;
   }
 
-  function renderAllPresenceViews() {
+  function applyPresenceToIndicators({ dotEl, inlineDotEl, textEl, online, uppercase = false }) {
+    if (dotEl) {
+      dotEl.classList.toggle('is-online', online);
+      dotEl.title = online ? 'Online' : 'Offline';
+    }
+    if (inlineDotEl) {
+      inlineDotEl.classList.toggle('is-online', online);
+    }
+    if (textEl) {
+      textEl.textContent = uppercase ? (online ? 'ONLINE' : 'OFFLINE') : (online ? 'Online' : 'Offline');
+      textEl.classList.toggle('status-label-online', online);
+      textEl.classList.toggle('status-label-offline', !online);
+    }
+  }
+
+  function updateChatListPresence(targetIds = null) {
+    if (!chatListEl) return;
+    const rows = chatListEl.querySelectorAll('.chat-item[data-user-id]');
+    for (const row of rows) {
+      const userId = row.dataset.userId;
+      if (!userId || (targetIds && !targetIds.has(userId))) continue;
+      const online = isUserOnline(userId);
+      const dotEl = row.querySelector('.presence-dot');
+      const subEl = row.querySelector('.chat-item-sub[data-presence-fallback="true"]');
+      applyPresenceToIndicators({ dotEl, online });
+      if (subEl) {
+        subEl.textContent = online ? 'Online' : 'Offline';
+      }
+    }
+  }
+
+  function updateActiveChatPresence(targetIds = null) {
+    const chat = getActiveChat();
+    if (!chat || chat.type !== 'personal' || !chat.peer?.id) return;
+    const peerId = chat.peer.id;
+    if (targetIds && !targetIds.has(peerId)) return;
+
+    const online = isUserOnline(peerId);
+    const inlineDotEl = chatHeaderSub?.querySelector('.inline-dot');
+    const textEl = chatHeaderSub?.querySelector('.chat-header-presence-text');
+    applyPresenceToIndicators({
+      dotEl: chatHeaderDot,
+      inlineDotEl,
+      textEl,
+      online,
+    });
+  }
+
+  function updateSearchResultPresence(targetIds = null) {
+    const user = state.searchResultUser;
+    if (!user?.id) return;
+    if (targetIds && !targetIds.has(user.id)) return;
+
+    applyPresenceToIndicators({
+      dotEl: searchResultDot,
+      inlineDotEl: searchResultOnlineDot,
+      textEl: searchResultOnlineText,
+      online: isUserOnline(user.id),
+    });
+  }
+
+  function updateContactsModalPresence(targetIds = null) {
+    if (!contactsListEl) return;
+    const rows = contactsListEl.querySelectorAll('.contact-row[data-user-id]');
+    for (const row of rows) {
+      const userId = row.dataset.userId;
+      if (!userId || (targetIds && !targetIds.has(userId))) continue;
+      applyPresenceToIndicators({
+        dotEl: row.querySelector('.presence-dot'),
+        inlineDotEl: row.querySelector('.inline-dot'),
+        textEl: row.querySelector('.contact-presence-text'),
+        online: isUserOnline(userId),
+      });
+    }
+  }
+
+  function updateUserProfilePresence(targetIds = null) {
+    const user = state.viewedUserProfile;
+    if (!user?.id) return;
+    if (targetIds && !targetIds.has(user.id)) return;
+
+    applyPresenceToIndicators({
+      dotEl: userProfileDot,
+      inlineDotEl: userProfileOnlineDot,
+      textEl: userProfileOnlineText,
+      online: isUserOnline(user.id),
+      uppercase: true,
+    });
+  }
+
+  function renderAllPresenceViews(changedUserIds = null) {
     if (!state.isActive) return;
-    renderChatList();
-    renderActiveChat();
-    renderSearchResult();
+    const targetIds = changedUserIds ? new Set(changedUserIds) : null;
+    updateChatListPresence(targetIds);
+    updateActiveChatPresence(targetIds);
+    updateSearchResultPresence(targetIds);
     if (modalContacts?.classList.contains('is-open')) {
-      renderContactsModal();
+      updateContactsModalPresence(targetIds);
     }
     if (modalUserProfile?.classList.contains('is-open')) {
-      renderUserProfileModal();
+      updateUserProfilePresence(targetIds);
     }
   }
 
@@ -213,12 +304,16 @@ export function initAppView() {
   function handleStatusSnapshot(payload) {
     if (!state.isActive) return;
     const statuses = Array.isArray(payload?.statuses) ? payload.statuses : [];
+    const changedIds = [];
     for (const item of statuses) {
       if (typeof item?.user_id === 'string' && item.user_id) {
         state.onlineStatuses.set(item.user_id, Boolean(item.online));
+        changedIds.push(item.user_id);
       }
     }
-    renderAllPresenceViews();
+    if (changedIds.length > 0) {
+      renderAllPresenceViews(changedIds);
+    }
   }
 
   function handleStatusChanged(payload) {
@@ -226,7 +321,7 @@ export function initAppView() {
     const userId = payload?.user_id;
     if (typeof userId !== 'string' || !userId) return;
     state.onlineStatuses.set(userId, Boolean(payload.online));
-    renderAllPresenceViews();
+    renderAllPresenceViews([userId]);
   }
 
   function showToast(message, variant = 'info') {
@@ -427,7 +522,6 @@ export function initAppView() {
       return;
     }
 
-    const online = isUserOnline(user.id);
     const isSelf = state.currentUser && user.id === state.currentUser.id;
     const isContact = state.contactIds.has(user.id);
 
@@ -437,20 +531,10 @@ export function initAppView() {
       name: user.username,
       isGroup: false,
     });
-    if (searchResultDot) {
-      searchResultDot.classList.toggle('is-online', online);
-    }
     if (searchResultUsername) {
       searchResultUsername.textContent = isSelf ? `@${user.username} (вы)` : `@${user.username}`;
     }
-    if (searchResultOnlineDot) {
-      searchResultOnlineDot.classList.toggle('is-online', online);
-    }
-    if (searchResultOnlineText) {
-      searchResultOnlineText.textContent = online ? 'Online' : 'Offline';
-      searchResultOnlineText.classList.toggle('status-label-online', online);
-      searchResultOnlineText.classList.toggle('status-label-offline', !online);
-    }
+    updateSearchResultPresence();
     if (btnSearchChat) {
       btnSearchChat.disabled = Boolean(isSelf);
     }
@@ -486,6 +570,7 @@ export function initAppView() {
           const online = isUserOnline(contact.id);
           const row = document.createElement('div');
           row.className = 'contact-row';
+          row.dataset.userId = contact.id;
 
           const userBtn = document.createElement('button');
           userBtn.type = 'button';
@@ -502,7 +587,7 @@ export function initAppView() {
             isGroup: false,
           });
           const dot = document.createElement('span');
-          dot.className = online ? 'presence-dot is-online' : 'presence-dot';
+          dot.className = 'presence-dot';
           avatarBox.appendChild(avatarInner);
           avatarBox.appendChild(dot);
 
@@ -514,10 +599,15 @@ export function initAppView() {
           const subEl = document.createElement('div');
           subEl.className = 'contact-row-sub';
           const inlineDot = document.createElement('span');
-          inlineDot.className = online ? 'inline-dot is-online' : 'inline-dot';
+          inlineDot.className = 'inline-dot';
           const statusLbl = document.createElement('span');
-          statusLbl.className = online ? 'status-label-online' : 'status-label-offline';
-          statusLbl.textContent = online ? 'Online' : 'Offline';
+          statusLbl.className = 'contact-presence-text';
+          applyPresenceToIndicators({
+            dotEl: dot,
+            inlineDotEl: inlineDot,
+            textEl: statusLbl,
+            online,
+          });
           subEl.appendChild(inlineDot);
           subEl.appendChild(statusLbl);
 
@@ -614,7 +704,6 @@ export function initAppView() {
     const user = state.viewedUserProfile;
     if (!user) return;
 
-    const online = isUserOnline(user.id);
     const isSelf = state.currentUser && user.id === state.currentUser.id;
     const isContact = state.contactIds.has(user.id);
     const isBlocked = state.blockedIds.has(user.id);
@@ -625,20 +714,10 @@ export function initAppView() {
       name: user.username,
       isGroup: false,
     });
-    if (userProfileDot) {
-      userProfileDot.classList.toggle('is-online', online);
-    }
     if (userProfileUsername) {
       userProfileUsername.textContent = `@${user.username || ''}`;
     }
-    if (userProfileOnlineDot) {
-      userProfileOnlineDot.classList.toggle('is-online', online);
-    }
-    if (userProfileOnlineText) {
-      userProfileOnlineText.textContent = online ? 'ONLINE' : 'OFFLINE';
-      userProfileOnlineText.classList.toggle('status-label-online', online);
-      userProfileOnlineText.classList.toggle('status-label-offline', !online);
-    }
+    updateUserProfilePresence();
     if (userProfileDetailUsername) {
       userProfileDetailUsername.textContent = `@${user.username || ''}`;
     }
@@ -720,6 +799,9 @@ export function initAppView() {
         itemBtn.classList.add('is-active');
       }
       itemBtn.dataset.chatId = chat.id;
+      if (!isGroup && peer?.id) {
+        itemBtn.dataset.userId = peer.id;
+      }
 
       const avatarBox = document.createElement('div');
       avatarBox.className = isGroup ? 'avatar-box is-group' : 'avatar-box is-pink';
@@ -756,8 +838,11 @@ export function initAppView() {
       subEl.className = 'chat-item-sub';
       if (isGroup) {
         subEl.textContent = 'Групповой чат';
+      } else if (peer?.status) {
+        subEl.textContent = peer.status;
       } else {
-        subEl.textContent = peer?.status ? peer.status : online ? 'Online' : 'Offline';
+        subEl.dataset.presenceFallback = 'true';
+        subEl.textContent = online ? 'Online' : 'Offline';
       }
 
       body.appendChild(topRow);
@@ -817,14 +902,20 @@ export function initAppView() {
         }
 
         const inlineDot = document.createElement('span');
-        inlineDot.className = online ? 'inline-dot is-online' : 'inline-dot';
+        inlineDot.className = 'inline-dot';
 
         const stateLabel = document.createElement('span');
-        stateLabel.className = online ? 'status-label-online' : 'status-label-offline';
-        stateLabel.textContent = online ? 'Online' : 'Offline';
+        stateLabel.className = 'chat-header-presence-text';
 
         chatHeaderSub.appendChild(inlineDot);
         chatHeaderSub.appendChild(stateLabel);
+
+        applyPresenceToIndicators({
+          dotEl: chatHeaderDot,
+          inlineDotEl: inlineDot,
+          textEl: stateLabel,
+          online,
+        });
 
         if (peer?.status) {
           const bioSpan = document.createElement('span');
@@ -873,8 +964,14 @@ export function initAppView() {
   }
 
   function selectChat(chatId) {
+    if (state.activeChatId === chatId) return;
     state.activeChatId = chatId;
-    renderChatList();
+    if (chatListEl) {
+      const items = chatListEl.querySelectorAll('.chat-item');
+      for (const item of items) {
+        item.classList.toggle('is-active', item.dataset.chatId === chatId);
+      }
+    }
     renderActiveChat();
   }
 
