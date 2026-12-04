@@ -17,6 +17,8 @@ from sqlalchemy.ext.asyncio import (
     create_async_engine,
 )
 
+from chats.app.adapters.avatar_inspector import PillowAvatarInspector
+from chats.app.adapters.avatar_storage import InMemoryAvatarStorage, S3AvatarStorage
 from chats.app.adapters.http_users_client import HttpUsersClient
 from chats.app.adapters.in_memory_repositories import (
     InMemoryChatRepository,
@@ -31,6 +33,7 @@ from chats.app.adapters.sqlalchemy_repositories import (
     SqlAlchemyMemberRepository,
 )
 from chats.app.config import ChatsConfig
+from chats.app.ports.avatar_storage import AvatarInspector, AvatarStorage
 from chats.app.ports.chat_repository import ChatRepository
 from chats.app.ports.event_publisher import EventPublisher
 from chats.app.ports.member_repository import MemberRepository
@@ -57,6 +60,8 @@ class _AppResources:
     )
     noop_event_publisher: NoopEventPublisher = field(default_factory=NoopEventPublisher)
     rabbit_event_publisher: RabbitEventPublisher | None = None
+    in_memory_avatar_storage: InMemoryAvatarStorage = field(default_factory=InMemoryAvatarStorage)
+    s3_avatar_storage: S3AvatarStorage | None = None
     engines: dict[
         tuple[int, str],
         tuple[asyncio.AbstractEventLoop, AsyncEngine, async_sessionmaker[AsyncSession]],
@@ -179,6 +184,14 @@ async def close_app_resources(application: FastAPI) -> None:
 
     current_loop = asyncio.get_running_loop()
 
+    storage = resources.s3_avatar_storage
+    resources.s3_avatar_storage = None
+    if storage is not None:
+        try:
+            await storage.close()
+        except Exception:
+            logger.warning("Failed to close S3 client", exc_info=True)
+
     publisher = resources.rabbit_event_publisher
     resources.rabbit_event_publisher = None
     if publisher is not None:
@@ -258,6 +271,22 @@ async def get_event_publisher(
     return resources.rabbit_event_publisher
 
 
+async def get_avatar_storage(
+    request: Request,
+    config: Annotated[ChatsConfig, Depends(get_chats_config)],
+) -> AvatarStorage:
+    resources = get_app_resources(request.app)
+    if config.use_in_memory_avatar_storage:
+        return resources.in_memory_avatar_storage
+    if resources.s3_avatar_storage is None:
+        resources.s3_avatar_storage = S3AvatarStorage(config)
+    return resources.s3_avatar_storage
+
+
+def get_avatar_inspector() -> AvatarInspector:
+    return PillowAvatarInspector()
+
+
 def get_chat_service(
     chat_repo: Annotated[ChatRepository, Depends(get_chat_repository)],
     member_repo: Annotated[MemberRepository, Depends(get_member_repository)],
@@ -266,6 +295,9 @@ def get_chat_service(
     clock: Annotated[Clock, Depends(get_clock)],
     id_generator: Annotated[IdGenerator, Depends(get_id_generator)],
     url_signer: Annotated[UrlSigner, Depends(get_url_signer)],
+    avatar_storage: Annotated[AvatarStorage, Depends(get_avatar_storage)],
+    avatar_inspector: Annotated[AvatarInspector, Depends(get_avatar_inspector)],
+    config: Annotated[ChatsConfig, Depends(get_chats_config)],
 ) -> ChatService:
     return ChatService(
         chat_repo=chat_repo,
@@ -275,6 +307,9 @@ def get_chat_service(
         clock=clock,
         id_generator=id_generator,
         url_signer=url_signer,
+        avatar_storage=avatar_storage,
+        avatar_inspector=avatar_inspector,
+        avatar_max_bytes=config.avatar_max_bytes,
     )
 
 

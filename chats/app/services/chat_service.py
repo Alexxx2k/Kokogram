@@ -1,3 +1,4 @@
+import logging
 from datetime import UTC, datetime
 from uuid import UUID
 
@@ -6,6 +7,7 @@ from kokogram_shared.errors import AppError, ErrorCode, ValidationReason
 from kokogram_shared.ids import IdGenerator
 from kokogram_shared.url_signer import UrlSigner
 
+from chats.app.config import DEFAULT_AVATAR_MAX_BYTES
 from chats.app.domain import (
     ChatRecord,
     ChatType,
@@ -15,6 +17,7 @@ from chats.app.domain import (
     MemberRole,
     PersonalChatCreateResult,
 )
+from chats.app.ports.avatar_storage import AvatarFile, AvatarInspector, AvatarStorage
 from chats.app.ports.chat_repository import ChatRepository
 from chats.app.ports.event_publisher import EventPublisher
 from chats.app.ports.member_repository import MemberRepository
@@ -22,6 +25,19 @@ from chats.app.ports.users_client import UsersClient
 from chats.app.services._helpers import build_chat_view, make_direct_key
 from chats.app.services.chat_events import ChatEvents
 from chats.app.services.role_policy import RolePolicy
+
+logger = logging.getLogger(__name__)
+
+
+def _require_group_avatar_editor(
+    chat: ChatRecord | None, member: MemberRecord | None
+) -> MemberRole:
+    if chat is None:
+        raise AppError(ErrorCode.NOT_FOUND)
+    if chat.type != ChatType.GROUP or member is None:
+        raise AppError(ErrorCode.FORBIDDEN)
+    RolePolicy.require_edit_group(member.role)
+    return member.role
 
 
 class ChatService:
@@ -34,6 +50,9 @@ class ChatService:
         clock: Clock,
         id_generator: IdGenerator,
         url_signer: UrlSigner | None = None,
+        avatar_storage: AvatarStorage | None = None,
+        avatar_inspector: AvatarInspector | None = None,
+        avatar_max_bytes: int = DEFAULT_AVATAR_MAX_BYTES,
     ) -> None:
         self._chat_repo = chat_repo
         self._member_repo = member_repo
@@ -42,6 +61,9 @@ class ChatService:
         self._clock = clock
         self._id_generator = id_generator
         self._url_signer = url_signer
+        self._avatar_storage = avatar_storage
+        self._avatar_inspector = avatar_inspector
+        self._avatar_max_bytes = avatar_max_bytes
 
     async def open_or_create_personal_chat(
         self,
@@ -166,6 +188,7 @@ class ChatService:
                 (member.role for member in members if member.user_id == current_user_id), None
             )
             RolePolicy.require_delete_group(role)
+            avatar_key = membership.chat.avatar_key
             await membership.delete_chat()
 
         await self._events.publish(
@@ -173,6 +196,86 @@ class ChatService:
             chat_id=chat_id,
             recipient_ids=[member.user_id for member in members],
         )
+        await self._delete_avatar_best_effort(avatar_key)
+
+    async def upload_group_avatar(
+        self, current_user_id: UUID, chat_id: UUID, data: bytes
+    ) -> ChatView:
+        chat = await self._chat_repo.get_by_id(chat_id)
+        member = await self._member_repo.get_member(chat_id, current_user_id)
+        _require_group_avatar_editor(chat, member)
+        if len(data) > self._avatar_max_bytes:
+            raise AppError(ErrorCode.FILE_TOO_LARGE)
+
+        storage = self._avatar_storage
+        inspector = self._avatar_inspector
+        if storage is None or inspector is None or self._url_signer is None:
+            raise AppError(ErrorCode.SERVICE_UNAVAILABLE)
+        content_type = await inspector.content_type(data)
+        key = f"avatars/groups/{chat_id}/{self._id_generator.new_id()}"
+        try:
+            await storage.put(key, AvatarFile(data=data, content_type=content_type))
+        except Exception:
+            await self._delete_avatar_best_effort(key)
+            raise
+
+        try:
+            async with self._chat_repo.lock_chat(chat_id) as membership:
+                members = await membership.list_members()
+                actor = next((item for item in members if item.user_id == current_user_id), None)
+                role = _require_group_avatar_editor(membership.chat, actor)
+                previous_key = membership.chat.avatar_key
+                updated = await membership.update_avatar_key(key)
+        except Exception:
+            # если связь с бд пропала во время коммита, проверяем, успел ли сохраниться ключ
+            await self._delete_unreferenced_avatar(chat_id, key)
+            raise
+
+        await self._events.publish("chat.updated", chat_id, (item.user_id for item in members))
+        await self._delete_avatar_best_effort(previous_key)
+        return build_chat_view(chat=updated, my_role=role, url_signer=self._url_signer)
+
+    async def get_group_avatar(
+        self, chat_id: UUID, expires: str | None, sig: str | None
+    ) -> AvatarFile:
+        if expires is None or sig is None:
+            raise AppError(ErrorCode.UNAUTHORIZED)
+        if self._url_signer is None or self._avatar_storage is None:
+            raise AppError(ErrorCode.SERVICE_UNAVAILABLE)
+        self._url_signer.verify(f"/chats/{chat_id}/avatar", expires=expires, sig=sig)
+
+        key = await self._get_group_avatar_key(chat_id)
+        try:
+            return await self._avatar_storage.get(key)
+        except AppError as exc:
+            if exc.code != ErrorCode.NOT_FOUND:
+                raise
+            current_key = await self._get_group_avatar_key(chat_id)
+            if current_key == key:
+                raise
+            return await self._avatar_storage.get(current_key)
+
+    async def _get_group_avatar_key(self, chat_id: UUID) -> str:
+        chat = await self._chat_repo.get_by_id(chat_id)
+        if chat is None or chat.type != ChatType.GROUP or not chat.avatar_key:
+            raise AppError(ErrorCode.NOT_FOUND)
+        return chat.avatar_key
+
+    async def _delete_unreferenced_avatar(self, chat_id: UUID, key: str) -> None:
+        try:
+            chat = await self._chat_repo.get_by_id(chat_id)
+        except Exception:
+            logger.warning("Не удалось проверить ключ аватара группы %s", chat_id, exc_info=True)
+            return
+        if chat is None or chat.avatar_key != key:
+            await self._delete_avatar_best_effort(key)
+
+    async def _delete_avatar_best_effort(self, key: str | None) -> None:
+        if key and self._avatar_storage is not None:
+            try:
+                await self._avatar_storage.delete(key)
+            except Exception:
+                logger.warning("Не удалось удалить аватар группы %s", key, exc_info=True)
 
     async def update_last_read(
         self,

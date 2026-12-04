@@ -146,6 +146,10 @@ class _InMemoryChatMembership:
     async def delete_chat(self) -> None:
         self.deleted = True
 
+    async def update_avatar_key(self, avatar_key: str) -> ChatRecord:
+        self.chat = replace(self.chat, avatar_key=avatar_key)
+        return self.chat
+
 
 class InMemoryChatRepository:
     def __init__(self, member_repo: InMemoryMemberRepository | None = None) -> None:
@@ -171,6 +175,8 @@ class InMemoryChatRepository:
             if membership.deleted:
                 await self.delete(chat_id)
             else:
+                if membership.chat != chat:
+                    self._chats[chat_id] = membership.chat
                 self._member_repo.replace_chat_members_sync(chat_id, membership.snapshot)
 
     async def create_group(self, chat: ChatRecord, owner_member: MemberRecord) -> ChatRecord:

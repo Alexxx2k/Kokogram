@@ -121,6 +121,11 @@ class _SqlAlchemyChatMembership:
     async def delete_chat(self) -> None:
         await self._session.delete(self._chat_row)
 
+    async def update_avatar_key(self, avatar_key: str) -> ChatRecord:
+        self._chat_row.avatar_key = avatar_key
+        self.chat = self._chat_row.to_domain()
+        return self.chat
+
 
 class SqlAlchemyChatRepository:
     def __init__(self, session_factory: async_sessionmaker[AsyncSession]) -> None:

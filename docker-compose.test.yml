@@ -37,6 +37,14 @@ services:
       RABBITMQ_USER: ${RABBITMQ_USER:-kokogram}
       RABBITMQ_PASSWORD: ${RABBITMQ_PASSWORD:-kokogram}
       RABBITMQ_EXCHANGE: ${RABBITMQ_EXCHANGE:-kokogram.events}
+      S3_ENDPOINT_URL: http://seaweedfs:8333
+      S3_REGION: ${S3_REGION:-us-east-1}
+      S3_BUCKET: ${S3_BUCKET:-kokogram}
+      S3_ACCESS_KEY: ${S3_ACCESS_KEY:-}
+      S3_SECRET_KEY: ${S3_SECRET_KEY:-}
+      AVATAR_MAX_BYTES: ${AVATAR_MAX_BYTES:-5242880}
+      USE_IN_MEMORY_AVATAR_STORAGE: ${USE_IN_MEMORY_AVATAR_STORAGE:-false}
+      URL_SIGNING_SECRET: ${URL_SIGNING_SECRET:-kokogram-test-signing-secret}
   messages:
     profiles: [ full ]
     image: kokogram-messages

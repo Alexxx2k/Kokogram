@@ -1,11 +1,12 @@
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Response, status
+from fastapi import APIRouter, Depends, File, Query, Response, UploadFile, status
 
 from chats.app.api.dependencies import (
     get_chat_query_service,
     get_chat_service,
+    get_chats_config,
     get_current_user_id,
     get_membership_service,
 )
@@ -20,6 +21,7 @@ from chats.app.api.schemas import (
     CreatePersonalChatRequest,
     UpdateGroupChatRequest,
 )
+from chats.app.config import ChatsConfig
 from chats.app.domain import MemberRole
 from chats.app.services.chat_query_service import ChatQueryService
 from chats.app.services.chat_service import ChatService
@@ -104,6 +106,38 @@ async def delete_group_chat(
         chat_id=chat_id,
     )
     return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.put("/{chat_id}/avatar", response_model=ChatResponse)
+async def upload_group_avatar(
+    chat_id: UUID,
+    file: Annotated[UploadFile, File()],
+    current_user_id: Annotated[UUID, Depends(get_current_user_id)],
+    chat_service: Annotated[ChatService, Depends(get_chat_service)],
+    config: Annotated[ChatsConfig, Depends(get_chats_config)],
+) -> ChatResponse:
+    try:
+        data = await file.read(config.avatar_max_bytes + 1)
+    finally:
+        await file.close()
+    return ChatResponse.from_domain(
+        await chat_service.upload_group_avatar(current_user_id, chat_id, data)
+    )
+
+
+@router.get("/{chat_id}/avatar")
+async def download_group_avatar(
+    chat_id: UUID,
+    chat_service: Annotated[ChatService, Depends(get_chat_service)],
+    expires: Annotated[str | None, Query()] = None,
+    sig: Annotated[str | None, Query()] = None,
+) -> Response:
+    avatar = await chat_service.get_group_avatar(chat_id, expires, sig)
+    return Response(
+        content=avatar.data,
+        media_type=avatar.content_type,
+        headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"},
+    )
 
 
 @router.get("/{chat_id}/members", response_model=ChatMemberListResponse)

@@ -7,9 +7,7 @@ from chats.app.ports.member_repository import ChatMembership
 
 
 class ChatRepository(Protocol):
-    def lock_chat(self, chat_id: UUID) -> AbstractAsyncContextManager[ChatMembership]:
-        """Lock the chat and commit membership changes on successful exit."""
-        ...
+    def lock_chat(self, chat_id: UUID) -> AbstractAsyncContextManager[ChatMembership]: ...
 
     async def create_group(self, chat: ChatRecord, owner_member: MemberRecord) -> ChatRecord: ...
 

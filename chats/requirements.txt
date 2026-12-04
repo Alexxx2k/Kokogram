@@ -4,4 +4,7 @@ httpx==0.28.1
 sqlalchemy[asyncio]==2.0.36
 asyncpg==0.29.0
 aio-pika==9.4.1
+boto3==1.44.12
+pillow==13.0.0
+python-multipart==0.0.34
 -e ../shared[fastapi]

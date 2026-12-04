@@ -2,6 +2,8 @@ import os
 from dataclasses import dataclass
 from urllib.parse import quote
 
+DEFAULT_AVATAR_MAX_BYTES = 5 * 1024 * 1024
+
 
 def _normalize_async_database_url(url: str) -> str:
     for prefix in ("postgresql+psycopg://", "postgresql://", "postgres://"):
@@ -43,6 +45,17 @@ class ChatsConfig:
     rabbitmq_url: str = "amqp://kokogram:kokogram@localhost:5672/"
     rabbitmq_exchange: str = "kokogram.events"
     use_noop_event_publisher: bool = False
+    s3_endpoint_url: str = "http://localhost:8333"
+    s3_bucket: str = "kokogram"
+    s3_region: str = "us-east-1"
+    s3_access_key: str = ""
+    s3_secret_key: str = ""
+    avatar_max_bytes: int = DEFAULT_AVATAR_MAX_BYTES
+    use_in_memory_avatar_storage: bool = False
+
+    def __post_init__(self) -> None:
+        if self.avatar_max_bytes <= 0:
+            raise ValueError("AVATAR_MAX_BYTES должен быть положительным")
 
     @classmethod
     def from_env(cls) -> "ChatsConfig":
@@ -58,6 +71,7 @@ class ChatsConfig:
 
         users_service_url = os.getenv("USERS_SERVICE_URL", "http://users:8000")
         use_mock_users = users_service_url == "mock" or _env_flag("USE_MOCK_USERS_CLIENT")
+        s3_host = "seaweedfs" if os.path.exists("/.dockerenv") else "localhost"
 
         return cls(
             database_url=database_url,
@@ -70,4 +84,11 @@ class ChatsConfig:
             rabbitmq_url=os.getenv("RABBITMQ_URL") or _default_rabbitmq_url(),
             rabbitmq_exchange=os.getenv("RABBITMQ_EXCHANGE", "kokogram.events"),
             use_noop_event_publisher=_env_flag("USE_NOOP_EVENT_PUBLISHER"),
+            s3_endpoint_url=os.getenv("S3_ENDPOINT_URL") or f"http://{s3_host}:8333",
+            s3_bucket=os.getenv("S3_BUCKET", "kokogram"),
+            s3_region=os.getenv("S3_REGION", "us-east-1"),
+            s3_access_key=os.getenv("S3_ACCESS_KEY", ""),
+            s3_secret_key=os.getenv("S3_SECRET_KEY", ""),
+            avatar_max_bytes=int(os.getenv("AVATAR_MAX_BYTES", str(DEFAULT_AVATAR_MAX_BYTES))),
+            use_in_memory_avatar_storage=_env_flag("USE_IN_MEMORY_AVATAR_STORAGE"),
         )
