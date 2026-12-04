@@ -50,6 +50,13 @@ class MemberRecord:
 
 
 @dataclass(frozen=True)
+class ChatMember:
+    user: UserProfile
+    role: MemberRole
+    joined_at: datetime
+
+
+@dataclass(frozen=True)
 class OwnerCandidate:
     user_id: UUID
     role: MemberRole
