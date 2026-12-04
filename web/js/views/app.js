@@ -1118,7 +1118,10 @@ export function initAppView() {
           msg = 'Ошибка 409 (contact_limit_reached): В списке контактов уже 50 пользователей';
         } else if (err.code === 'service_unavailable') {
           msg = 'Ошибка 503 (service_unavailable): Сервис чатов недоступен, контакт не сохранён';
-        } else if (err.code === 'validation_error') {
+        } else if (
+          err.code === 'validation_error' &&
+          err.details?.some((d) => d?.reason === 'self_target')
+        ) {
           msg = 'Нельзя добавить самого себя в контакты';
         }
       }
