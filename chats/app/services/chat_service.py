@@ -22,7 +22,11 @@ from chats.app.ports.chat_repository import ChatRepository
 from chats.app.ports.event_publisher import EventPublisher
 from chats.app.ports.member_repository import MemberRepository
 from chats.app.ports.users_client import UsersClient
-from chats.app.services._helpers import build_chat_view, make_direct_key
+from chats.app.services._helpers import (
+    build_chat_view,
+    delete_group_avatar_best_effort,
+    make_direct_key,
+)
 from chats.app.services.chat_events import ChatEvents
 from chats.app.services.role_policy import RolePolicy
 
@@ -196,7 +200,7 @@ class ChatService:
             chat_id=chat_id,
             recipient_ids=[member.user_id for member in members],
         )
-        await self._delete_avatar_best_effort(avatar_key)
+        await delete_group_avatar_best_effort(self._avatar_storage, avatar_key)
 
     async def upload_group_avatar(
         self, current_user_id: UUID, chat_id: UUID, data: bytes
@@ -216,7 +220,7 @@ class ChatService:
         try:
             await storage.put(key, AvatarFile(data=data, content_type=content_type))
         except Exception:
-            await self._delete_avatar_best_effort(key)
+            await delete_group_avatar_best_effort(storage, key)
             raise
 
         try:
@@ -232,7 +236,7 @@ class ChatService:
             raise
 
         await self._events.publish("chat.updated", chat_id, (item.user_id for item in members))
-        await self._delete_avatar_best_effort(previous_key)
+        await delete_group_avatar_best_effort(storage, previous_key)
         return build_chat_view(chat=updated, my_role=role, url_signer=self._url_signer)
 
     async def get_group_avatar(
@@ -268,14 +272,7 @@ class ChatService:
             logger.warning("Не удалось проверить ключ аватара группы %s", chat_id, exc_info=True)
             return
         if chat is None or chat.avatar_key != key:
-            await self._delete_avatar_best_effort(key)
-
-    async def _delete_avatar_best_effort(self, key: str | None) -> None:
-        if key and self._avatar_storage is not None:
-            try:
-                await self._avatar_storage.delete(key)
-            except Exception:
-                logger.warning("Не удалось удалить аватар группы %s", key, exc_info=True)
+            await delete_group_avatar_best_effort(self._avatar_storage, key)
 
     async def update_last_read(
         self,

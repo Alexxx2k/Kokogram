@@ -334,9 +334,10 @@ def get_membership_service(
     event_publisher: Annotated[EventPublisher, Depends(get_event_publisher)],
     clock: Annotated[Clock, Depends(get_clock)],
     id_generator: Annotated[IdGenerator, Depends(get_id_generator)],
+    avatar_storage: Annotated[AvatarStorage, Depends(get_avatar_storage)],
 ) -> MembershipService:
     return MembershipService(
-        chat_repo, member_repo, users_client, event_publisher, clock, id_generator
+        chat_repo, member_repo, users_client, event_publisher, clock, id_generator, avatar_storage
     )
 
 

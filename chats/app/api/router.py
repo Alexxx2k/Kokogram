@@ -177,6 +177,16 @@ async def change_member_role(
     return ChatMemberResponse.from_domain(member)
 
 
+@router.delete("/{chat_id}/members/me", status_code=status.HTTP_204_NO_CONTENT)
+async def leave_group(
+    chat_id: UUID,
+    current_user_id: Annotated[UUID, Depends(get_current_user_id)],
+    membership_service: Annotated[MembershipService, Depends(get_membership_service)],
+) -> Response:
+    await membership_service.leave_group(current_user_id, chat_id)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
 @router.delete("/{chat_id}/members/{user_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def remove_member(
     chat_id: UUID,

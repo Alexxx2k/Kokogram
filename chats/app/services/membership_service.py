@@ -4,12 +4,21 @@ from kokogram_shared.clock import Clock
 from kokogram_shared.errors import AppError, ErrorCode
 from kokogram_shared.ids import IdGenerator
 
-from chats.app.domain import ChatMember, ChatRecord, ChatType, MemberRecord, MemberRole, UserProfile
+from chats.app.domain import (
+    ChatMember,
+    ChatRecord,
+    ChatType,
+    MemberRecord,
+    MemberRole,
+    OwnerCandidate,
+    UserProfile,
+)
+from chats.app.ports.avatar_storage import AvatarStorage
 from chats.app.ports.chat_repository import ChatRepository
 from chats.app.ports.event_publisher import EventPublisher
 from chats.app.ports.member_repository import MemberRepository
 from chats.app.ports.users_client import UsersClient
-from chats.app.services._helpers import fetch_profiles_batched
+from chats.app.services._helpers import delete_group_avatar_best_effort, fetch_profiles_batched
 from chats.app.services.chat_events import ChatEvents
 from chats.app.services.role_policy import RolePolicy
 
@@ -40,12 +49,14 @@ class MembershipService:
         event_publisher: EventPublisher,
         clock: Clock,
         id_generator: IdGenerator,
+        avatar_storage: AvatarStorage | None = None,
     ) -> None:
         self._chat_repo = chat_repo
         self._member_repo = member_repo
         self._users_client = users_client
         self._clock = clock
         self._events = ChatEvents(event_publisher, clock, id_generator)
+        self._avatar_storage = avatar_storage
 
     async def list_members(self, current_user_id: UUID, chat_id: UUID) -> list[ChatMember]:
         if await self._chat_repo.get_by_id(chat_id) is None:
@@ -142,6 +153,75 @@ class MembershipService:
         await self._events.publish(
             "chat.member_removed", chat_id, members, user_id=str(target_user_id)
         )
+
+    async def leave_group(self, current_user_id: UUID, chat_id: UUID) -> None:
+        profiles: dict[UUID, UserProfile | None] = {}
+        avatar_key = None
+        new_owner_id = None
+
+        while True:
+            async with self._chat_repo.lock_chat(chat_id) as membership:
+                _require_group(membership.chat)
+                members = {member.user_id: member for member in await membership.list_members()}
+                leaver = members.get(current_user_id)
+                if leaver is None:
+                    raise AppError(ErrorCode.NOT_MEMBER)
+
+                remaining = [
+                    member for member in members.values() if member.user_id != current_user_id
+                ]
+                if not remaining:
+                    avatar_key = membership.chat.avatar_key
+                    await membership.delete_chat()
+                    break
+                if leaver.role != MemberRole.OWNER:
+                    await membership.remove_member(current_user_id)
+                    break
+
+                missing_ids = [
+                    member.user_id for member in remaining if member.user_id not in profiles
+                ]
+                if not missing_ids:
+                    new_owner_id = self._select_successor(remaining, profiles)
+                    await membership.remove_member(current_user_id)
+                    await membership.update_role(new_owner_id, MemberRole.OWNER)
+                    break
+
+            # запрашиваем профили без блокировки, потом снова проверяем состав группы
+            fetched = await fetch_profiles_batched(self._users_client, missing_ids)
+            profiles.update((user_id, fetched.get(user_id)) for user_id in missing_ids)
+
+        if not remaining:
+            await self._events.publish("chat.deleted", chat_id, [current_user_id])
+            await delete_group_avatar_best_effort(self._avatar_storage, avatar_key)
+            return
+
+        await self._events.publish(
+            "chat.member_removed", chat_id, members, user_id=str(current_user_id)
+        )
+        if new_owner_id is not None:
+            await self._events.publish(
+                "chat.role_changed",
+                chat_id,
+                (member.user_id for member in remaining),
+                user_id=str(new_owner_id),
+                role=str(MemberRole.OWNER),
+            )
+
+    @staticmethod
+    def _select_successor(
+        members: list[MemberRecord], profiles: dict[UUID, UserProfile | None]
+    ) -> UUID:
+        candidates: list[OwnerCandidate] = []
+        for member in members:
+            profile = profiles.get(member.user_id)
+            if profile is None:
+                raise AppError(ErrorCode.SERVICE_UNAVAILABLE)
+            candidates.append(OwnerCandidate(member.user_id, member.role, profile.username))
+        successor = RolePolicy.select_new_owner(candidates)
+        if successor is None:
+            raise AppError(ErrorCode.SERVICE_UNAVAILABLE)
+        return successor
 
     async def _get_profile(self, user_id: UUID) -> UserProfile:
         profiles = await self._users_client.get_users([user_id])

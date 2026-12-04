@@ -1,10 +1,13 @@
+import logging
 from uuid import UUID
 
 from kokogram_shared.url_signer import UrlSigner
 
 from chats.app.domain import ChatRecord, ChatType, ChatView, MemberRole, UserProfile
+from chats.app.ports.avatar_storage import AvatarStorage
 from chats.app.ports.users_client import UsersClient
 
+logger = logging.getLogger(__name__)
 USERS_BATCH_LIMIT = 100
 
 
@@ -16,6 +19,14 @@ async def fetch_profiles_batched(
         batch = user_ids[offset : offset + USERS_BATCH_LIMIT]
         profiles.update(await users_client.get_users(batch))
     return profiles
+
+
+async def delete_group_avatar_best_effort(storage: AvatarStorage | None, key: str | None) -> None:
+    if key and storage is not None:
+        try:
+            await storage.delete(key)
+        except Exception:
+            logger.warning("Не удалось удалить аватар группы %s", key, exc_info=True)
 
 
 def make_direct_key(user_a: UUID, user_b: UUID) -> str:
