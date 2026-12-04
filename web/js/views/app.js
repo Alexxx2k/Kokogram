@@ -1091,10 +1091,11 @@ export function initAppView() {
   }
 
   async function addContact(userId) {
-    if (!userId) return;
+    if (!userId || !state.isActive) return;
+    const epoch = state.sessionEpoch;
     try {
       const addedUser = await api.post('/contacts', { user_id: userId });
-      if (!state.isActive) return;
+      if (!state.isActive || epoch !== state.sessionEpoch) return;
 
       if (!state.contactIds.has(addedUser.id)) {
         state.contacts.push(addedUser);
@@ -1111,7 +1112,7 @@ export function initAppView() {
       loadChats();
       showToast(`Пользователь @${addedUser.username} добавлен в контакты`);
     } catch (err) {
-      if (!state.isActive) return;
+      if (!state.isActive || epoch !== state.sessionEpoch) return;
       let msg = formatApiError(err, 'Не удалось добавить в контакты');
       if (err instanceof ApiError) {
         if (err.code === 'contact_limit_reached') {
@@ -1127,10 +1128,11 @@ export function initAppView() {
   }
 
   async function blockUser(userId) {
-    if (!userId) return;
+    if (!userId || !state.isActive) return;
+    const epoch = state.sessionEpoch;
     try {
       await api.put(`/blocks/${encodeURIComponent(userId)}`);
-      if (!state.isActive) return;
+      if (!state.isActive || epoch !== state.sessionEpoch) return;
 
       state.blockedIds.add(userId);
       if (!state.blocks.some((u) => u.id === userId)) {
@@ -1150,16 +1152,17 @@ export function initAppView() {
       renderContactsModal();
       showToast('Пользователь заблокирован');
     } catch (err) {
-      if (!state.isActive) return;
+      if (!state.isActive || epoch !== state.sessionEpoch) return;
       showToast(formatApiError(err, 'Не удалось заблокировать пользователя'), 'error');
     }
   }
 
   async function unblockUser(userId) {
-    if (!userId) return;
+    if (!userId || !state.isActive) return;
+    const epoch = state.sessionEpoch;
     try {
       await api.delete(`/blocks/${encodeURIComponent(userId)}`);
-      if (!state.isActive) return;
+      if (!state.isActive || epoch !== state.sessionEpoch) return;
 
       state.blockedIds.delete(userId);
       state.blocks = state.blocks.filter((u) => u.id !== userId);
@@ -1169,28 +1172,24 @@ export function initAppView() {
       renderContactsModal();
       showToast('Пользователь разблокирован');
     } catch (err) {
-      if (!state.isActive) return;
+      if (!state.isActive || epoch !== state.sessionEpoch) return;
       showToast(formatApiError(err, 'Не удалось разблокировать пользователя'), 'error');
     }
   }
 
   async function openPersonalChat(userId, { closeModalsOnSuccess = false } = {}) {
-    if (!userId) return;
+    if (!userId || !state.isActive) return;
+    const epoch = state.sessionEpoch;
     try {
-      if (btnSearchChat) btnSearchChat.disabled = true;
       const chat = await api.post('/chats/personal', { user_id: userId });
-      if (!state.isActive) return;
+      if (!state.isActive || epoch !== state.sessionEpoch) return;
       upsertChat(chat, { select: true });
       if (closeModalsOnSuccess) {
         closeAllModals();
       }
     } catch (err) {
+      if (!state.isActive || epoch !== state.sessionEpoch) return;
       showToast(formatApiError(err, 'Не удалось открыть личный чат'), 'error');
-    } finally {
-      if (btnSearchChat && state.searchResultUser) {
-        const isSelf = state.currentUser && state.searchResultUser.id === state.currentUser.id;
-        btnSearchChat.disabled = Boolean(isSelf);
-      }
     }
   }
 
@@ -1492,9 +1491,18 @@ export function initAppView() {
   }
 
   if (btnSearchChat) {
-    btnSearchChat.addEventListener('click', () => {
-      if (state.searchResultUser) {
-        openPersonalChat(state.searchResultUser.id);
+    btnSearchChat.addEventListener('click', async () => {
+      if (!state.searchResultUser) return;
+      btnSearchChat.disabled = true;
+      try {
+        await openPersonalChat(state.searchResultUser.id);
+      } finally {
+        if (state.searchResultUser) {
+          const isSelf = state.currentUser && state.searchResultUser.id === state.currentUser.id;
+          btnSearchChat.disabled = Boolean(isSelf);
+        } else {
+          btnSearchChat.disabled = false;
+        }
       }
     });
   }
