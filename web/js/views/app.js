@@ -12,6 +12,7 @@
 
 import { ApiError, api, setStoredUser } from '../api.js';
 import authService from '../auth.js';
+import { codePointLength } from '../formatting.js';
 import { formatApiError, formatShortTime, renderAvatar } from '../utils.js';
 import wsClient from '../ws.js';
 
@@ -417,7 +418,7 @@ export function initAppView() {
 
   function updateMyStatusCounter() {
     if (!myStatusCounter || !inputMyStatus) return;
-    const len = inputMyStatus.value.length;
+    const len = codePointLength(inputMyStatus.value);
     myStatusCounter.textContent = `${len} / 20`;
     myStatusCounter.classList.toggle('is-limit', len === 20);
     myStatusCounter.classList.toggle('is-over', len > 20);
@@ -457,9 +458,10 @@ export function initAppView() {
 
   function updateGroupTitleCounter() {
     if (!groupTitleCounter || !inputGroupTitle) return;
-    const len = inputGroupTitle.value.length;
+    const len = codePointLength(inputGroupTitle.value);
     groupTitleCounter.textContent = `${len} / 20`;
-    groupTitleCounter.classList.toggle('is-limit', len >= 20);
+    groupTitleCounter.classList.toggle('is-limit', len === 20);
+    groupTitleCounter.classList.toggle('is-over', len > 20);
   }
 
   function openCreateGroupModal() {
@@ -1256,8 +1258,9 @@ export function initAppView() {
 
     const rawTitle = inputGroupTitle?.value || '';
     const trimmedTitle = rawTitle.trim();
+    const titleLen = codePointLength(trimmedTitle);
 
-    if (trimmedTitle.length < 1 || trimmedTitle.length > 20) {
+    if (titleLen < 1 || titleLen > 20) {
       if (inputGroupTitle) {
         inputGroupTitle.classList.add('has-error');
         inputGroupTitle.setAttribute('aria-invalid', 'true');
@@ -1396,7 +1399,7 @@ export function initAppView() {
       hasClientError = true;
     }
 
-    if (rawStatus.length > 20) {
+    if (codePointLength(rawStatus) > 20) {
       setMyFieldError(inputMyStatus, errMyStatus, 'Ошибка (status_length): Статус не должен превышать 20 символов');
       hasClientError = true;
     }
