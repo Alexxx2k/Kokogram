@@ -79,6 +79,10 @@ services:
         condition: service_healthy
       chats:
         condition: service_healthy
+      messages:
+        condition: service_healthy
+      gif:
+        condition: service_healthy
       presence:
         condition: service_healthy
     environment:

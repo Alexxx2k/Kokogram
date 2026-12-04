@@ -367,6 +367,12 @@ body.is-authenticated > .app-brand {
   min-width: 0;
   flex: 1;
   cursor: pointer;
+  border-radius: 2px;
+}
+
+.search-result-user:focus-visible {
+  outline: 2px solid var(--cyan);
+  outline-offset: 2px;
 }
 
 .search-result-info {
@@ -728,16 +734,15 @@ body.is-authenticated > .app-brand {
   color: var(--red);
 }
 
+.card-actions.is-end {
+  justify-content: flex-end;
+}
+
 .profile-avatar-upload-box {
   display: flex;
   flex-direction: column;
   gap: 8px;
   min-width: 0;
-}
-
-.profile-avatar-hint {
-  font-size: 12px;
-  color: var(--text-muted);
 }
 
 .profile-avatar-error {

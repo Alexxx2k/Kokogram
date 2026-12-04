@@ -132,7 +132,6 @@ export function initAppView() {
     blocksLoaded: false,
     blocksLoading: false,
     viewedUserProfile: null,
-    searchQuery: '',
     searchResultUser: null,
     onlineStatuses: new Map(),
     activePresenceSubscriptions: new Set(),
@@ -1194,7 +1193,6 @@ export function initAppView() {
   }
 
   function clearSearch() {
-    state.searchQuery = '';
     state.searchResultUser = null;
     if (inputSearch) inputSearch.value = '';
     if (btnSearchClear) btnSearchClear.classList.remove('is-visible');
@@ -1221,7 +1219,6 @@ export function initAppView() {
     }
 
     const epoch = state.sessionEpoch;
-    state.searchQuery = rawQuery;
     setSearchFeedback('Поиск...');
     if (btnSearchSubmit) btnSearchSubmit.disabled = true;
 
