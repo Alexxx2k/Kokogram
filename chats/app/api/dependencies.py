@@ -37,6 +37,7 @@ from chats.app.ports.member_repository import MemberRepository
 from chats.app.ports.users_client import UsersClient
 from chats.app.services.chat_query_service import ChatQueryService
 from chats.app.services.chat_service import ChatService
+from chats.app.services.membership_service import MembershipService
 
 logger = logging.getLogger(__name__)
 
@@ -288,6 +289,19 @@ def get_chat_query_service(
         member_repo=member_repo,
         users_client=users_client,
         url_signer=url_signer,
+    )
+
+
+def get_membership_service(
+    chat_repo: Annotated[ChatRepository, Depends(get_chat_repository)],
+    member_repo: Annotated[MemberRepository, Depends(get_member_repository)],
+    users_client: Annotated[UsersClient, Depends(get_users_client)],
+    event_publisher: Annotated[EventPublisher, Depends(get_event_publisher)],
+    clock: Annotated[Clock, Depends(get_clock)],
+    id_generator: Annotated[IdGenerator, Depends(get_id_generator)],
+) -> MembershipService:
+    return MembershipService(
+        chat_repo, member_repo, users_client, event_publisher, clock, id_generator
     )
 
 

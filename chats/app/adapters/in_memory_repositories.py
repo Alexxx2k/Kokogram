@@ -1,6 +1,11 @@
+import asyncio
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import datetime
 from uuid import UUID
+
+from kokogram_shared.errors import AppError, ErrorCode
 
 from chats.app.domain import ChatRecord, ChatType, MemberRecord, MemberRole
 
@@ -36,8 +41,8 @@ def _validate_chat_constraints(chat: ChatRecord) -> None:
 
 
 class InMemoryMemberRepository:
-    def __init__(self) -> None:
-        self._members: dict[tuple[UUID, UUID], MemberRecord] = {}
+    def __init__(self, members: list[MemberRecord] | None = None) -> None:
+        self._members = {(m.chat_id, m.user_id): m for m in members or []}
 
     async def get_member(self, chat_id: UUID, user_id: UUID) -> MemberRecord | None:
         return self._members.get((chat_id, user_id))
@@ -85,6 +90,27 @@ class InMemoryMemberRepository:
         for key in keys:
             del self._members[key]
 
+    def replace_chat_members_sync(
+        self, chat_id: UUID, snapshot: "InMemoryMemberRepository"
+    ) -> None:
+        self.delete_chat_members_sync(chat_id)
+        self._members.update(snapshot._members)
+
+    def update_role_sync(self, chat_id: UUID, user_id: UUID, role: MemberRole) -> MemberRecord:
+        key = (chat_id, user_id)
+        original = self._members.pop(key, None)
+        if original is None:
+            raise AppError(ErrorCode.NOT_FOUND)
+        try:
+            return self.add_member_sync(replace(original, role=role))
+        except ConstraintViolationError:
+            self._members[key] = original
+            raise
+
+    def remove_member_sync(self, chat_id: UUID, user_id: UUID) -> None:
+        if self._members.pop((chat_id, user_id), None) is None:
+            raise AppError(ErrorCode.NOT_FOUND)
+
     def list_user_memberships_sync(self, user_id: UUID) -> list[MemberRecord]:
         return [m for (_, uid), m in self._members.items() if uid == user_id]
 
@@ -92,15 +118,60 @@ class InMemoryMemberRepository:
         self._members.clear()
 
 
+class _InMemoryChatMembership:
+    def __init__(self, chat: ChatRecord, members: list[MemberRecord]) -> None:
+        self.chat = chat
+        self.snapshot = InMemoryMemberRepository(members)
+        self.deleted = False
+
+    async def list_members(self) -> list[MemberRecord]:
+        return await self.snapshot.list_members(self.chat.id)
+
+    async def add_member(self, member: MemberRecord) -> MemberRecord:
+        if member.chat_id != self.chat.id:
+            raise AppError(ErrorCode.NOT_FOUND)
+        try:
+            return self.snapshot.add_member_sync(member)
+        except ConstraintViolationError as exc:
+            if exc.constraint_name == "pk_chat_members":
+                raise AppError(ErrorCode.ALREADY_MEMBER) from exc
+            raise
+
+    async def update_role(self, user_id: UUID, role: MemberRole) -> MemberRecord:
+        return self.snapshot.update_role_sync(self.chat.id, user_id, role)
+
+    async def remove_member(self, user_id: UUID) -> None:
+        self.snapshot.remove_member_sync(self.chat.id, user_id)
+
+    async def delete_chat(self) -> None:
+        self.deleted = True
+
+
 class InMemoryChatRepository:
     def __init__(self, member_repo: InMemoryMemberRepository | None = None) -> None:
         self._chats: dict[UUID, ChatRecord] = {}
         self._direct_index: dict[str, UUID] = {}
         self._member_repo = member_repo or InMemoryMemberRepository()
+        self._membership_lock = asyncio.Lock()
 
     @property
     def member_repo(self) -> InMemoryMemberRepository:
         return self._member_repo
+
+    @asynccontextmanager
+    async def lock_chat(self, chat_id: UUID) -> AsyncIterator[_InMemoryChatMembership]:
+        async with self._membership_lock:
+            chat = self._chats.get(chat_id)
+            if chat is None:
+                raise AppError(ErrorCode.NOT_FOUND)
+            membership = _InMemoryChatMembership(
+                chat, await self._member_repo.list_members(chat_id)
+            )
+            yield membership
+            if membership.deleted:
+                await self.delete(chat_id)
+            else:
+                self._member_repo.replace_chat_members_sync(chat_id, membership.snapshot)
 
     async def create_group(self, chat: ChatRecord, owner_member: MemberRecord) -> ChatRecord:
         if chat.id in self._chats:

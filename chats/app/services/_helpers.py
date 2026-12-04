@@ -3,6 +3,19 @@ from uuid import UUID
 from kokogram_shared.url_signer import UrlSigner
 
 from chats.app.domain import ChatRecord, ChatType, ChatView, MemberRole, UserProfile
+from chats.app.ports.users_client import UsersClient
+
+USERS_BATCH_LIMIT = 100
+
+
+async def fetch_profiles_batched(
+    users_client: UsersClient, user_ids: list[UUID]
+) -> dict[UUID, UserProfile]:
+    profiles: dict[UUID, UserProfile] = {}
+    for offset in range(0, len(user_ids), USERS_BATCH_LIMIT):
+        batch = user_ids[offset : offset + USERS_BATCH_LIMIT]
+        profiles.update(await users_client.get_users(batch))
+    return profiles
 
 
 def make_direct_key(user_a: UUID, user_b: UUID) -> str:

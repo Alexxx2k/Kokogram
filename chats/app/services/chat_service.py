@@ -1,6 +1,4 @@
-import logging
 from datetime import UTC, datetime
-from typing import Any
 from uuid import UUID
 
 from kokogram_shared.clock import Clock
@@ -9,7 +7,6 @@ from kokogram_shared.ids import IdGenerator
 from kokogram_shared.url_signer import UrlSigner
 
 from chats.app.domain import (
-    ChatEvent,
     ChatRecord,
     ChatType,
     ChatView,
@@ -23,9 +20,8 @@ from chats.app.ports.event_publisher import EventPublisher
 from chats.app.ports.member_repository import MemberRepository
 from chats.app.ports.users_client import UsersClient
 from chats.app.services._helpers import build_chat_view, make_direct_key
+from chats.app.services.chat_events import ChatEvents
 from chats.app.services.role_policy import RolePolicy
-
-logger = logging.getLogger(__name__)
 
 
 class ChatService:
@@ -42,7 +38,7 @@ class ChatService:
         self._chat_repo = chat_repo
         self._member_repo = member_repo
         self._users_client = users_client
-        self._event_publisher = event_publisher
+        self._events = ChatEvents(event_publisher, clock, id_generator)
         self._clock = clock
         self._id_generator = id_generator
         self._url_signer = url_signer
@@ -62,7 +58,7 @@ class ChatService:
 
         chat, created = await self._create_personal_record(current_user_id, target_user_id)
         if created:
-            await self._publish_chat_event(
+            await self._events.publish(
                 "chat.created",
                 chat_id=chat.id,
                 recipient_ids=[current_user_id, target_user_id],
@@ -88,7 +84,7 @@ class ChatService:
 
         chat, created = await self._create_personal_record(user_a, user_b)
         if created:
-            await self._publish_chat_event(
+            await self._events.publish(
                 "chat.created",
                 chat_id=chat.id,
                 recipient_ids=[user_a, user_b],
@@ -116,7 +112,7 @@ class ChatService:
             joined_at=now,
         )
         saved = await self._chat_repo.create_group(chat, owner)
-        await self._publish_chat_event(
+        await self._events.publish(
             "chat.created",
             chat_id=saved.id,
             recipient_ids=[creator_id],
@@ -150,7 +146,7 @@ class ChatService:
             raise AppError(ErrorCode.NOT_FOUND)
 
         members = await self._member_repo.list_members(chat_id)
-        await self._publish_chat_event(
+        await self._events.publish(
             "chat.updated",
             chat_id=chat_id,
             recipient_ids=[m.user_id for m in members],
@@ -162,26 +158,20 @@ class ChatService:
         )
 
     async def delete_group_chat(self, current_user_id: UUID, chat_id: UUID) -> None:
-        chat = await self._chat_repo.get_by_id(chat_id)
-        if chat is None:
-            raise AppError(ErrorCode.NOT_FOUND)
-        if chat.type != ChatType.GROUP:
-            raise AppError(ErrorCode.FORBIDDEN)
+        async with self._chat_repo.lock_chat(chat_id) as membership:
+            if membership.chat.type != ChatType.GROUP:
+                raise AppError(ErrorCode.FORBIDDEN)
+            members = await membership.list_members()
+            role = next(
+                (member.role for member in members if member.user_id == current_user_id), None
+            )
+            RolePolicy.require_delete_group(role)
+            await membership.delete_chat()
 
-        member = await self._member_repo.get_member(chat_id, current_user_id)
-        RolePolicy.require_delete_group(member.role if member is not None else None)
-
-        members = await self._member_repo.list_members(chat_id)
-        recipient_ids = [m.user_id for m in members]
-
-        deleted = await self._chat_repo.delete(chat_id)
-        if not deleted:
-            raise AppError(ErrorCode.NOT_FOUND)
-
-        await self._publish_chat_event(
+        await self._events.publish(
             "chat.deleted",
             chat_id=chat_id,
-            recipient_ids=recipient_ids,
+            recipient_ids=[member.user_id for member in members],
         )
 
     async def update_last_read(
@@ -236,35 +226,3 @@ class ChatService:
             ),
         )
         return await self._chat_repo.get_or_create_personal(chat, members)
-
-    async def _publish_chat_event(
-        self,
-        event_type: str,
-        chat_id: UUID,
-        recipient_ids: list[UUID],
-        extra_payload: dict[str, Any] | None = None,
-    ) -> None:
-        payload: dict[str, Any] = {
-            "chat_id": str(chat_id),
-            "recipient_ids": [str(uid) for uid in recipient_ids],
-        }
-        if extra_payload:
-            payload.update(extra_payload)
-
-        event = ChatEvent(
-            event_id=self._id_generator.new_id(),
-            type=event_type,
-            occurred_at=self._clock.now(),
-            payload=payload,
-        )
-        try:
-            await self._event_publisher.publish(event)
-        except Exception as exc:
-            error_code = str(exc.code) if isinstance(exc, AppError) else None
-            logger.warning(
-                "Не удалось опубликовать событие %s для чата %s: %s",
-                event_type,
-                chat_id,
-                exc,
-                extra={"event_id": str(event.event_id), "error_code": error_code},
-            )
