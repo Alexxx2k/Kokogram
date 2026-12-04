@@ -32,7 +32,21 @@ services:
     profiles: [full]
     image: kokogram-chats
     build: {<<: *service-build, args: {SERVICE: chats}}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      s3-init:
+        condition: service_healthy
+    healthcheck:
+      timeout: 5s
     environment:
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: "5432"
+      POSTGRES_USER: ${POSTGRES_USER:-kokogram}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-kokogram}
+      POSTGRES_DB: ${POSTGRES_DB:-kokogram}
       RABBITMQ_URL: ${RABBITMQ_URL:-}
       RABBITMQ_USER: ${RABBITMQ_USER:-kokogram}
       RABBITMQ_PASSWORD: ${RABBITMQ_PASSWORD:-kokogram}

@@ -42,7 +42,14 @@ class RabbitEventPublisher:
         except (AMQPException, OSError, TimeoutError) as exc:
             raise AppError(ErrorCode.SERVICE_UNAVAILABLE) from exc
 
-    async def _get_exchange(self) -> AbstractExchange:
+    async def check_health(self) -> None:
+        try:
+            async with asyncio.timeout(_RABBITMQ_TIMEOUT_SECONDS):
+                await self._get_exchange(verify=True)
+        except (AMQPException, OSError, TimeoutError) as exc:
+            raise AppError(ErrorCode.SERVICE_UNAVAILABLE) from exc
+
+    async def _get_exchange(self, *, verify: bool = False) -> AbstractExchange:
         async with self._lock:
             if self._connection is None or not self._connection.connected.is_set():
                 self._channel = None
@@ -53,7 +60,7 @@ class RabbitEventPublisher:
                 self._exchange = None
                 self._channel = await self._connection.channel()
 
-            if self._exchange is None:
+            if self._exchange is None or verify:
                 self._exchange = await self._channel.declare_exchange(
                     self._exchange_name, aio_pika.ExchangeType.TOPIC, durable=True
                 )

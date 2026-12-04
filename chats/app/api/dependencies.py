@@ -255,15 +255,13 @@ def get_users_client(
     return HttpUsersClient(base_url=config.users_service_url, client=http_client)
 
 
-async def get_event_publisher(
+async def get_rabbit_event_publisher(
     request: Request,
     config: Annotated[ChatsConfig, Depends(get_chats_config)],
-) -> EventPublisher:
+) -> RabbitEventPublisher | None:
+    if config.use_recording_event_publisher or config.use_noop_event_publisher:
+        return None
     resources = get_app_resources(request.app)
-    if config.use_recording_event_publisher:
-        return resources.recording_event_publisher
-    if config.use_noop_event_publisher:
-        return resources.noop_event_publisher
     if resources.rabbit_event_publisher is None:
         resources.rabbit_event_publisher = RabbitEventPublisher(
             config.rabbitmq_url, config.rabbitmq_exchange
@@ -271,16 +269,38 @@ async def get_event_publisher(
     return resources.rabbit_event_publisher
 
 
-async def get_avatar_storage(
+async def get_event_publisher(
     request: Request,
     config: Annotated[ChatsConfig, Depends(get_chats_config)],
-) -> AvatarStorage:
+    rabbit: Annotated[RabbitEventPublisher | None, Depends(get_rabbit_event_publisher)],
+) -> EventPublisher:
+    if rabbit is not None:
+        return rabbit
     resources = get_app_resources(request.app)
+    if config.use_recording_event_publisher:
+        return resources.recording_event_publisher
+    return resources.noop_event_publisher
+
+
+async def get_s3_avatar_storage(
+    request: Request,
+    config: Annotated[ChatsConfig, Depends(get_chats_config)],
+) -> S3AvatarStorage | None:
     if config.use_in_memory_avatar_storage:
-        return resources.in_memory_avatar_storage
+        return None
+    resources = get_app_resources(request.app)
     if resources.s3_avatar_storage is None:
         resources.s3_avatar_storage = S3AvatarStorage(config)
     return resources.s3_avatar_storage
+
+
+async def get_avatar_storage(
+    request: Request,
+    storage: Annotated[S3AvatarStorage | None, Depends(get_s3_avatar_storage)],
+) -> AvatarStorage:
+    if storage is not None:
+        return storage
+    return get_app_resources(request.app).in_memory_avatar_storage
 
 
 def get_avatar_inspector() -> AvatarInspector:

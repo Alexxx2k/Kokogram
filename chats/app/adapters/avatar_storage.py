@@ -92,5 +92,11 @@ class S3AvatarStorage:
         except (BotoCoreError, ClientError, OSError) as exc:
             raise AppError(ErrorCode.SERVICE_UNAVAILABLE) from exc
 
+    async def check_health(self) -> None:
+        try:
+            await asyncio.to_thread(self._client.head_bucket, Bucket=self._bucket)
+        except (BotoCoreError, ClientError, OSError) as exc:
+            raise AppError(ErrorCode.SERVICE_UNAVAILABLE) from exc
+
     async def close(self) -> None:
         await asyncio.to_thread(self._client.close)
