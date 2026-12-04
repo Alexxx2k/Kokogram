@@ -28,6 +28,5 @@ class PillowAvatarInspector:
             ValueError,
             SyntaxError,
             Image.DecompressionBombError,
-            Image.DecompressionBombWarning,
         ) as exc:
             raise AppError.validation(ValidationReason.AVATAR_FORMAT, field="file") from exc

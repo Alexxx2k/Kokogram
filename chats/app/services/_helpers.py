@@ -1,6 +1,7 @@
 import logging
 from uuid import UUID
 
+from kokogram_shared.errors import AppError, ErrorCode
 from kokogram_shared.url_signer import UrlSigner
 
 from chats.app.domain import ChatRecord, ChatType, ChatView, MemberRole, UserProfile
@@ -9,6 +10,13 @@ from chats.app.ports.users_client import UsersClient
 
 logger = logging.getLogger(__name__)
 USERS_BATCH_LIMIT = 100
+
+
+def require_group_chat(chat: ChatRecord | None) -> None:
+    if chat is None:
+        raise AppError(ErrorCode.NOT_FOUND)
+    if chat.type != ChatType.GROUP:
+        raise AppError(ErrorCode.FORBIDDEN)
 
 
 async def fetch_profiles_batched(

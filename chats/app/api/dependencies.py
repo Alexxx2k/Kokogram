@@ -59,7 +59,9 @@ class _AppResources:
         default_factory=RecordingEventPublisher
     )
     noop_event_publisher: NoopEventPublisher = field(default_factory=NoopEventPublisher)
-    rabbit_event_publisher: RabbitEventPublisher | None = None
+    rabbit_event_publishers: dict[asyncio.AbstractEventLoop, RabbitEventPublisher] = field(
+        default_factory=dict
+    )
     in_memory_avatar_storage: InMemoryAvatarStorage = field(default_factory=InMemoryAvatarStorage)
     s3_avatar_storage: S3AvatarStorage | None = None
     engines: dict[
@@ -192,8 +194,7 @@ async def close_app_resources(application: FastAPI) -> None:
         except Exception:
             logger.warning("Failed to close S3 client", exc_info=True)
 
-    publisher = resources.rabbit_event_publisher
-    resources.rabbit_event_publisher = None
+    publisher = resources.rabbit_event_publishers.pop(current_loop, None)
     if publisher is not None:
         try:
             await publisher.close()
@@ -262,11 +263,13 @@ async def get_rabbit_event_publisher(
     if config.use_recording_event_publisher or config.use_noop_event_publisher:
         return None
     resources = get_app_resources(request.app)
-    if resources.rabbit_event_publisher is None:
-        resources.rabbit_event_publisher = RabbitEventPublisher(
-            config.rabbitmq_url, config.rabbitmq_exchange
-        )
-    return resources.rabbit_event_publisher
+    publishers = resources.rabbit_event_publishers
+    for closed_loop in [loop for loop in publishers if loop.is_closed()]:
+        publishers.pop(closed_loop)
+    loop = asyncio.get_running_loop()
+    if loop not in publishers:
+        publishers[loop] = RabbitEventPublisher(config.rabbitmq_url, config.rabbitmq_exchange)
+    return publishers[loop]
 
 
 async def get_event_publisher(

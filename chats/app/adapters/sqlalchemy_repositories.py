@@ -35,18 +35,8 @@ def _extract_constraint_name(exc: IntegrityError) -> str | None:
     return None
 
 
-def _is_direct_key_conflict(exc: IntegrityError) -> bool:
-    constraint = _extract_constraint_name(exc)
-    if constraint == "uq_chats_direct_key":
-        return True
-    return "uq_chats_direct_key" in str(exc.orig)
-
-
-def _is_user_fk_violation(exc: IntegrityError) -> bool:
-    constraint = _extract_constraint_name(exc)
-    if constraint == "fk_chat_members_user_id_users":
-        return True
-    return "fk_chat_members_user_id_users" in str(exc.orig)
+def _violates_constraint(exc: IntegrityError, name: str) -> bool:
+    return _extract_constraint_name(exc) == name or name in str(exc.orig)
 
 
 @contextmanager
@@ -91,9 +81,9 @@ class _SqlAlchemyChatMembership:
         try:
             await self._session.flush()
         except IntegrityError as exc:
-            if _extract_constraint_name(exc) == "pk_chat_members":
+            if _violates_constraint(exc, "pk_chat_members"):
                 raise AppError(ErrorCode.ALREADY_MEMBER) from exc
-            if _is_user_fk_violation(exc):
+            if _violates_constraint(exc, "fk_chat_members_user_id_users"):
                 raise AppError(ErrorCode.NOT_FOUND) from exc
             raise
         return member
@@ -166,7 +156,7 @@ class SqlAlchemyChatRepository:
                         result = chat_row.to_domain()
                     return result
             except IntegrityError as exc:
-                if _is_user_fk_violation(exc):
+                if _violates_constraint(exc, "fk_chat_members_user_id_users"):
                     raise AppError(ErrorCode.NOT_FOUND) from exc
                 raise
 
@@ -208,11 +198,11 @@ class SqlAlchemyChatRepository:
                         result = chat_row.to_domain()
                     return result, True
             except IntegrityError as exc:
-                if _is_direct_key_conflict(exc):
+                if _violates_constraint(exc, "uq_chats_direct_key"):
                     winner = await self.get_by_direct_key(chat.direct_key)
                     if winner is not None:
                         return winner, False
-                if _is_user_fk_violation(exc):
+                if _violates_constraint(exc, "fk_chat_members_user_id_users"):
                     raise AppError(ErrorCode.NOT_FOUND) from exc
                 raise
 

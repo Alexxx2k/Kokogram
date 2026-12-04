@@ -76,7 +76,11 @@ class ChatsConfig:
         return cls(
             database_url=database_url,
             users_service_url=users_service_url,
-            url_signer_secret=os.getenv("URL_SIGNER_SECRET") or "kokogram-dev-secret",
+            url_signer_secret=(
+                os.getenv("URL_SIGNING_SECRET")
+                or os.getenv("URL_SIGNER_SECRET")
+                or "kokogram-dev-secret"
+            ),
             avatar_url_ttl_seconds=int(os.getenv("AVATAR_URL_TTL_SECONDS", "900")),
             use_in_memory_repos=use_in_memory,
             use_mock_users_client=use_mock_users,

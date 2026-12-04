@@ -6,8 +6,6 @@ from kokogram_shared.ids import IdGenerator
 
 from chats.app.domain import (
     ChatMember,
-    ChatRecord,
-    ChatType,
     MemberRecord,
     MemberRole,
     OwnerCandidate,
@@ -18,16 +16,13 @@ from chats.app.ports.chat_repository import ChatRepository
 from chats.app.ports.event_publisher import EventPublisher
 from chats.app.ports.member_repository import MemberRepository
 from chats.app.ports.users_client import UsersClient
-from chats.app.services._helpers import delete_group_avatar_best_effort, fetch_profiles_batched
+from chats.app.services._helpers import (
+    delete_group_avatar_best_effort,
+    fetch_profiles_batched,
+    require_group_chat,
+)
 from chats.app.services.chat_events import ChatEvents
 from chats.app.services.role_policy import RolePolicy
-
-
-def _require_group(chat: ChatRecord | None) -> None:
-    if chat is None:
-        raise AppError(ErrorCode.NOT_FOUND)
-    if chat.type != ChatType.GROUP:
-        raise AppError(ErrorCode.FORBIDDEN)
 
 
 def _require_target(member: MemberRecord | None) -> MemberRecord:
@@ -78,9 +73,11 @@ class MembershipService:
     async def add_member(
         self, current_user_id: UUID, chat_id: UUID, target_user_id: UUID
     ) -> ChatMember:
-        _require_group(await self._chat_repo.get_by_id(chat_id))
+        require_group_chat(await self._chat_repo.get_by_id(chat_id))
         if await self._member_repo.get_member(chat_id, current_user_id) is None:
             raise AppError(ErrorCode.NOT_MEMBER)
+        if await self._member_repo.get_member(chat_id, target_user_id) is not None:
+            raise AppError(ErrorCode.ALREADY_MEMBER)
 
         contact = await self._users_client.check_contact(
             owner_id=current_user_id, user_id=target_user_id
@@ -117,18 +114,23 @@ class MembershipService:
     async def change_member_role(
         self, current_user_id: UUID, chat_id: UUID, target_user_id: UUID, new_role: MemberRole
     ) -> ChatMember:
-        _require_group(await self._chat_repo.get_by_id(chat_id))
+        require_group_chat(await self._chat_repo.get_by_id(chat_id))
+        actor_role = _role(await self._member_repo.get_member(chat_id, current_user_id))
+        if actor_role != MemberRole.OWNER:
+            raise AppError(ErrorCode.FORBIDDEN)
         target = _require_target(await self._member_repo.get_member(chat_id, target_user_id))
-        actor = await self._member_repo.get_member(chat_id, current_user_id)
-        RolePolicy.require_change_role(_role(actor), target.role, new_role)
+        RolePolicy.require_change_role(actor_role, target.role, new_role)
         profile = await self._get_profile(target_user_id)
 
         async with self._chat_repo.lock_chat(chat_id) as membership:
             members = {member.user_id: member for member in await membership.list_members()}
+            actor_role = _role(members.get(current_user_id))
+            if actor_role != MemberRole.OWNER:
+                raise AppError(ErrorCode.FORBIDDEN)
             target = _require_target(members.get(target_user_id))
-            RolePolicy.require_change_role(
-                _role(members.get(current_user_id)), target.role, new_role
-            )
+            RolePolicy.require_change_role(actor_role, target.role, new_role)
+            if target.role == new_role:
+                return ChatMember(user=profile, role=target.role, joined_at=target.joined_at)
             updated = await membership.update_role(target_user_id, new_role)
 
         await self._events.publish(
@@ -144,10 +146,13 @@ class MembershipService:
         self, current_user_id: UUID, chat_id: UUID, target_user_id: UUID
     ) -> None:
         async with self._chat_repo.lock_chat(chat_id) as membership:
-            _require_group(membership.chat)
+            require_group_chat(membership.chat)
             members = {member.user_id: member for member in await membership.list_members()}
+            actor_role = _role(members.get(current_user_id))
+            if actor_role not in (MemberRole.OWNER, MemberRole.ADMIN):
+                raise AppError(ErrorCode.FORBIDDEN)
             target = _require_target(members.get(target_user_id))
-            RolePolicy.require_remove_member(_role(members.get(current_user_id)), target.role)
+            RolePolicy.require_remove_member(actor_role, target.role)
             await membership.remove_member(target_user_id)
 
         await self._events.publish(
@@ -161,7 +166,7 @@ class MembershipService:
 
         while True:
             async with self._chat_repo.lock_chat(chat_id) as membership:
-                _require_group(membership.chat)
+                require_group_chat(membership.chat)
                 members = {member.user_id: member for member in await membership.list_members()}
                 leaver = members.get(current_user_id)
                 if leaver is None:
@@ -178,11 +183,10 @@ class MembershipService:
                     await membership.remove_member(current_user_id)
                     break
 
-                missing_ids = [
-                    member.user_id for member in remaining if member.user_id not in profiles
-                ]
+                candidates = [m for m in remaining if m.role == MemberRole.ADMIN] or remaining
+                missing_ids = [m.user_id for m in candidates if m.user_id not in profiles]
                 if not missing_ids:
-                    new_owner_id = self._select_successor(remaining, profiles)
+                    new_owner_id = self._select_successor(candidates, profiles)
                     await membership.remove_member(current_user_id)
                     await membership.update_role(new_owner_id, MemberRole.OWNER)
                     break

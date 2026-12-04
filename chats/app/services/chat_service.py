@@ -26,6 +26,7 @@ from chats.app.services._helpers import (
     build_chat_view,
     delete_group_avatar_best_effort,
     make_direct_key,
+    require_group_chat,
 )
 from chats.app.services.chat_events import ChatEvents
 from chats.app.services.role_policy import RolePolicy
@@ -33,12 +34,8 @@ from chats.app.services.role_policy import RolePolicy
 logger = logging.getLogger(__name__)
 
 
-def _require_group_avatar_editor(
-    chat: ChatRecord | None, member: MemberRecord | None
-) -> MemberRole:
-    if chat is None:
-        raise AppError(ErrorCode.NOT_FOUND)
-    if chat.type != ChatType.GROUP or member is None:
+def _require_group_avatar_editor(member: MemberRecord | None) -> MemberRole:
+    if member is None:
         raise AppError(ErrorCode.FORBIDDEN)
     RolePolicy.require_edit_group(member.role)
     return member.role
@@ -205,9 +202,9 @@ class ChatService:
     async def upload_group_avatar(
         self, current_user_id: UUID, chat_id: UUID, data: bytes
     ) -> ChatView:
-        chat = await self._chat_repo.get_by_id(chat_id)
+        require_group_chat(await self._chat_repo.get_by_id(chat_id))
         member = await self._member_repo.get_member(chat_id, current_user_id)
-        _require_group_avatar_editor(chat, member)
+        _require_group_avatar_editor(member)
         if len(data) > self._avatar_max_bytes:
             raise AppError(ErrorCode.FILE_TOO_LARGE)
 
@@ -225,9 +222,10 @@ class ChatService:
 
         try:
             async with self._chat_repo.lock_chat(chat_id) as membership:
+                require_group_chat(membership.chat)
                 members = await membership.list_members()
                 actor = next((item for item in members if item.user_id == current_user_id), None)
-                role = _require_group_avatar_editor(membership.chat, actor)
+                role = _require_group_avatar_editor(actor)
                 previous_key = membership.chat.avatar_key
                 updated = await membership.update_avatar_key(key)
         except Exception:
