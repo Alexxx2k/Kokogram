@@ -16,6 +16,7 @@ import { codePointLength } from '../formatting.js';
 import { formatApiError, formatShortTime, renderAvatar } from '../utils.js';
 import wsClient from '../ws.js';
 import { initChatView } from './chat.js';
+import { initGroupView } from './group.js';
 
 const USERNAME_PATTERN = /^[A-Za-z0-9_]+$/;
 const MAX_AVATAR_BYTES = 5 * 1024 * 1024; // 5 242 880 bytes (NF_Units_1)
@@ -60,6 +61,7 @@ export function initAppView() {
   const chatHeaderTitle = document.getElementById('chat-header-title');
   const chatHeaderSub = document.getElementById('chat-header-sub');
   const btnChatHeaderProfile = document.getElementById('btn-chat-header-profile');
+  const btnChatHeaderGroup = document.getElementById('btn-chat-header-group');
 
   // Toast
   const appToast = document.getElementById('app-toast');
@@ -141,6 +143,18 @@ export function initAppView() {
   };
 
   const chatView = initChatView({ onToast: showToast });
+  const groupView = initGroupView({
+    getCurrentUser: () => state.currentUser,
+    getChats: () => state.chats,
+    getChatById: (chatId) => state.chats.find((c) => c.id === chatId) || null,
+    getContacts: () => state.contacts,
+    refreshContacts: () => loadContactsAndBlocks({ silent: true }),
+    onChatUpdated: (updatedChat) => upsertChat(updatedChat, { select: false }),
+    onChatRemoved: (chatId) => removeChat(chatId),
+    onOpenUserProfile: (user) => openUserProfileModal(user),
+    onToast: showToast,
+    onBeforeOpen: () => closeBackdropModals(),
+  });
 
   /* ==========================================================================
      Helpers
@@ -344,8 +358,15 @@ export function initAppView() {
 
   const modals = [modalMyProfile, modalCreateGroup, modalContacts, modalUserProfile].filter(Boolean);
 
+  function closeBackdropModals() {
+    for (const m of modals) {
+      closeModal(m);
+    }
+  }
+
   function openModal(modalEl) {
     if (!modalEl) return;
+    groupView.close();
     for (const m of modals) {
       if (m !== modalEl) closeModal(m);
     }
@@ -365,9 +386,8 @@ export function initAppView() {
   }
 
   function closeAllModals() {
-    for (const m of modals) {
-      closeModal(m);
-    }
+    closeBackdropModals();
+    groupView.close();
   }
 
   function bindModalDismiss(modalEl, ...closeButtons) {
@@ -933,6 +953,9 @@ export function initAppView() {
     if (btnChatHeaderProfile) {
       btnChatHeaderProfile.style.display = isGroup ? 'none' : '';
     }
+    if (btnChatHeaderGroup) {
+      btnChatHeaderGroup.hidden = !isGroup;
+    }
 
     chatView.openChat(chat);
   }
@@ -998,6 +1021,19 @@ export function initAppView() {
     renderActiveChat();
   }
 
+  function removeChat(chatId) {
+    if (!chatId) return;
+    const existed = state.chats.some((c) => c.id === chatId);
+    if (!existed && state.activeChatId !== chatId) return;
+    state.chats = state.chats.filter((c) => c.id !== chatId);
+    if (state.activeChatId === chatId) {
+      state.activeChatId = null;
+    }
+    syncPresenceSubscriptions();
+    renderChatList();
+    renderActiveChat();
+  }
+
   async function loadContactsAndBlocks({ silent = false } = {}) {
     if (!state.isActive) return;
     const epoch = state.sessionEpoch;
@@ -1028,6 +1064,7 @@ export function initAppView() {
       state.contacts = items;
       state.contactIds = new Set(items.map((u) => u.id));
       state.contactsLoaded = true;
+      groupView.syncContacts(state.contacts);
     } else {
       errors.push(formatApiError(contactsRes.reason, 'Не удалось загрузить контакты'));
     }
@@ -1106,6 +1143,7 @@ export function initAppView() {
       if (!state.contactIds.has(addedUser.id)) {
         state.contacts.push(addedUser);
         state.contactIds.add(addedUser.id);
+        groupView.syncContacts(state.contacts);
       }
 
       syncPresenceSubscriptions();
@@ -1551,6 +1589,15 @@ export function initAppView() {
     });
   }
 
+  if (btnChatHeaderGroup) {
+    btnChatHeaderGroup.addEventListener('click', () => {
+      const chat = getActiveChat();
+      if (chat?.type === 'group') {
+        groupView.open(chat);
+      }
+    });
+  }
+
   if (btnOpenContacts) {
     btnOpenContacts.addEventListener('click', openContactsModal);
   }
@@ -1688,6 +1735,7 @@ export function initAppView() {
     state.currentUser = user;
     if (viewApp) viewApp.classList.add('is-active');
     chatView.activate(user, state.blockedIds);
+    groupView.activate(user);
     renderCurrentUser();
 
     if (!wasActive) {
@@ -1735,6 +1783,7 @@ export function initAppView() {
     clearSearch();
     closeAllModals();
     chatView.deactivate();
+    groupView.deactivate();
     if (viewApp) viewApp.classList.remove('is-active');
     renderChatList();
     renderActiveChat();

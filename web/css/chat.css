@@ -11,6 +11,15 @@
   overflow: hidden;
 }
 
+.chat-stage {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
 /* Scrollable Message Feed */
 .chat-messages {
   flex: 1;
@@ -487,17 +496,22 @@
    ========================================================================== */
 
 .chat-popup-panel {
-  position: relative;
-  margin: 0 16px 8px;
+  position: absolute;
+  left: 16px;
+  bottom: 8px;
+  max-width: calc(100% - 32px);
+  max-height: calc(100% - 16px);
   background-color: var(--bg-card);
   border: 2px solid var(--cyan);
-  box-shadow: 0 0 22px rgba(0, 240, 255, 0.22), inset 0 0 12px rgba(0, 240, 255, 0.05);
+  box-shadow:
+    0 0 22px rgba(0, 240, 255, 0.22),
+    0 12px 28px rgba(0, 0, 0, 0.7),
+    inset 0 0 12px rgba(0, 240, 255, 0.05);
   border-radius: 2px;
   padding: 12px 14px;
   display: none;
   flex-direction: column;
   gap: 10px;
-  flex-shrink: 0;
   z-index: 20;
 }
 
@@ -547,14 +561,15 @@
 }
 
 .chat-emoji-panel {
-  max-width: 480px;
-  align-self: flex-start;
+  width: min(480px, calc(100% - 32px));
 }
 
 .chat-emoji-grid {
   display: grid;
   grid-template-columns: repeat(8, minmax(38px, 1fr));
   gap: 6px;
+  min-height: 0;
+  overflow-y: auto;
 }
 
 .chat-emoji-btn {
@@ -580,9 +595,7 @@
 
 /* GIF Search & Trending Panel (HLD §6 p. 40; FS F_Gif_1–7) */
 .chat-gif-panel {
-  max-width: 560px;
-  align-self: flex-start;
-  width: calc(100% - 32px);
+  width: min(560px, calc(100% - 32px));
 }
 
 .chat-gif-search-row {
@@ -629,6 +642,8 @@
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 8px;
+  flex: 1 1 auto;
+  min-height: 0;
   max-height: 230px;
   overflow-y: auto;
   padding: 4px;
@@ -1085,13 +1100,16 @@
   }
 
   .chat-popup-panel {
-    margin: 0 10px 8px;
+    left: 10px;
+    bottom: 8px;
+    max-width: calc(100% - 20px);
   }
 
   .chat-emoji-grid {
     grid-template-columns: repeat(4, minmax(38px, 1fr));
   }
 
+  .chat-emoji-panel,
   .chat-gif-panel {
     width: calc(100% - 20px);
   }
