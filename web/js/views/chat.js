@@ -1784,7 +1784,6 @@ export function initChatView({ onToast } = {}) {
       }
     }
 
-    const queuedExtras = [];
     for (const queued of state.pendingCreatedQueue) {
       if (
         queued?.id &&
@@ -1793,7 +1792,6 @@ export function initChatView({ onToast } = {}) {
       ) {
         state.messageMap.set(queued.id, queued);
         state.messages.push(queued);
-        queuedExtras.push(queued);
       }
     }
 
@@ -1846,7 +1844,7 @@ export function initChatView({ onToast } = {}) {
     renderInitialFeed();
     scrollToBottom();
 
-    resolveMissingSenders([...state.messages, ...queuedExtras], chatToken, sessEpoch);
+    resolveMissingSenders(state.messages, chatToken, sessEpoch);
     markChatRead(chatId, chatToken, sessEpoch);
   }
 
