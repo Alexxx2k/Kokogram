@@ -10,7 +10,7 @@
  *  - Message context menu: reply quotes, 24h editing, delete (scope=me/all).
  *  - File & image attachments: multipart upload (<= 50 MiB), previews, downloads & signed URL refresh.
  *  - GIF panel: trending (GET /gifs/trending), search (GET /gifs/search?q=, <= 20 chars) & send.
- *  - Block banner for personal chats (F_Block_2, F_Block_3, HLD §6 p. 42) & 403 blocked handling.
+ *  - Block banner for personal chats (F_Block_2, F_Block_3, HLD §6 p. 42), GET /blocks/status/{user_id} & 403 blocked handling.
  *  - Real-time WebSocket message_created/edited/deleted/read events (F_Chat_21, NF_Perf_5, HLD §4.4).
  */
 
@@ -43,6 +43,7 @@ const REPLY_PREVIEW_LIMIT = 50;
 const MAX_FILE_BYTES = 50 * 1024 * 1024; // 52 428 800 bytes (NF_Units_1)
 const MAX_GIF_QUERY_LENGTH = 20;
 const GIF_SEARCH_DEBOUNCE_MS = 300;
+const BLOCK_STATUS_FOCUS_THROTTLE_MS = 1500;
 
 function formatFileSize(bytes) {
   if (!Number.isFinite(bytes) || bytes < 0) return '';
@@ -218,6 +219,10 @@ export function initChatView({ onToast } = {}) {
     highlightTimer: null,
     blockedIds: new Set(),
     peerBlockedChatIds: new Set(),
+    blockSyncVersion: 0,
+    pendingBlockCheckKey: null,
+    lastBlockCheckChatId: null,
+    lastBlockCheckAt: 0,
     wsUnsubscribers: [],
     pendingCreatedQueue: [],
     pendingDeletedIds: new Set(),
@@ -919,6 +924,64 @@ export function initChatView({ onToast } = {}) {
       updateBlockBanner();
     }
     notifyError('Сообщения заблокированы: установлена блокировка');
+  }
+
+  async function refreshPersonalChatBlockStatus(
+    chat,
+    chatToken = state.chatEpoch,
+    sessEpoch = state.sessionEpoch,
+    { force = false } = {},
+  ) {
+    if (!state.isActive || !chat || chat.type !== 'personal' || !chat.peer?.id) {
+      return;
+    }
+
+    const chatId = chat.id;
+    const peerId = chat.peer.id;
+    const checkKey = `${sessEpoch}:${chatToken}:${chatId}`;
+    if (state.pendingBlockCheckKey === checkKey) {
+      return;
+    }
+
+    const now = Date.now();
+    if (
+      !force &&
+      state.lastBlockCheckChatId === chatId &&
+      now - state.lastBlockCheckAt < BLOCK_STATUS_FOCUS_THROTTLE_MS
+    ) {
+      return;
+    }
+
+    state.pendingBlockCheckKey = checkKey;
+    state.lastBlockCheckChatId = chatId;
+    state.lastBlockCheckAt = now;
+    const syncVer = state.blockSyncVersion;
+
+    try {
+      const payload = await api.get(`/blocks/status/${encodeURIComponent(peerId)}`);
+      if (
+        !state.isActive ||
+        chatToken !== state.chatEpoch ||
+        sessEpoch !== state.sessionEpoch ||
+        state.activeChat?.id !== chatId ||
+        syncVer !== state.blockSyncVersion
+      ) {
+        return;
+      }
+
+      if (payload?.blocked) {
+        state.peerBlockedChatIds.add(chatId);
+      } else {
+        state.peerBlockedChatIds.delete(chatId);
+      }
+      updateBlockBanner();
+    } catch {
+      // Fallback gracefully to local blockedIds and 403 blocked on send
+    } finally {
+      if (state.pendingBlockCheckKey === checkKey) {
+        state.pendingBlockCheckKey = null;
+      }
+    }
   }
 
   function renderFileChip() {
@@ -1623,6 +1686,10 @@ export function initChatView({ onToast } = {}) {
     }
 
     renderInitialFeed();
+
+    if (chat.type === 'personal' && chat.peer?.id) {
+      refreshPersonalChatBlockStatus(chat, chatToken, sessEpoch, { force: true });
+    }
 
     const historyPromise = api.get(
       `/chats/${encodeURIComponent(chatId)}/messages?limit=${HISTORY_PAGE_LIMIT}`,
@@ -2579,6 +2646,15 @@ export function initChatView({ onToast } = {}) {
     }
   });
 
+  function handleWindowFocusOrVisible() {
+    if (typeof document !== 'undefined' && document.hidden) return;
+    if (!state.isActive || state.activeChat?.type !== 'personal') return;
+    refreshPersonalChatBlockStatus(state.activeChat, state.chatEpoch, state.sessionEpoch);
+  }
+
+  window.addEventListener('focus', handleWindowFocusOrVisible);
+  document.addEventListener('visibilitychange', handleWindowFocusOrVisible);
+
   /* ==========================================================================
      Public API
      ========================================================================== */
@@ -2592,11 +2668,32 @@ export function initChatView({ onToast } = {}) {
   }
 
   function syncBlockedIds(blockedIds) {
-    state.blockedIds =
+    const nextIds =
       blockedIds instanceof Set
         ? new Set(blockedIds)
         : new Set(Array.isArray(blockedIds) ? blockedIds : []);
+
+    let hasRemoved = false;
+    for (const prevId of state.blockedIds) {
+      if (!nextIds.has(prevId)) {
+        hasRemoved = true;
+        break;
+      }
+    }
+
+    state.blockedIds = nextIds;
+    if (hasRemoved) {
+      state.blockSyncVersion += 1;
+      state.peerBlockedChatIds.clear();
+    }
+
     updateBlockBanner();
+
+    if (hasRemoved && state.isActive && state.activeChat?.type === 'personal') {
+      refreshPersonalChatBlockStatus(state.activeChat, state.chatEpoch, state.sessionEpoch, {
+        force: true,
+      });
+    }
   }
 
   function clear() {
@@ -2607,6 +2704,9 @@ export function initChatView({ onToast } = {}) {
     state.pendingCreatedQueue = [];
     state.pendingDeletedIds.clear();
     state.pendingReadAtMs = null;
+    state.pendingBlockCheckKey = null;
+    state.lastBlockCheckChatId = null;
+    state.lastBlockCheckAt = 0;
     state.nextCursor = null;
     state.loadingInitial = false;
     state.loadingOlder = false;
@@ -2638,10 +2738,16 @@ export function initChatView({ onToast } = {}) {
         seedUserProfile(chat.peer);
       }
       updateBlockBanner();
+      if (chat.type === 'personal' && chat.peer?.id) {
+        refreshPersonalChatBlockStatus(chat, state.chatEpoch, state.sessionEpoch);
+      }
       return;
     }
 
     state.peerBlockedChatIds.delete(chat.id);
+    state.pendingBlockCheckKey = null;
+    state.lastBlockCheckChatId = null;
+    state.lastBlockCheckAt = 0;
     state.activeChat = chat;
     state.replyTo = null;
     state.editingMessage = null;
@@ -2694,6 +2800,7 @@ export function initChatView({ onToast } = {}) {
     state.pendingUserFetches.clear();
     state.blockedIds.clear();
     state.peerBlockedChatIds.clear();
+    state.blockSyncVersion += 1;
     clear();
   }
 
