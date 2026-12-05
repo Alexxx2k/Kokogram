@@ -30,3 +30,8 @@ class BlockService:
 
     async def is_blocked(self, user_a: UUID, user_b: UUID) -> bool:
         return await self._blocks.exists_between(user_a, user_b)
+
+    async def get_block_status(self, current_user_id: UUID, target_user_id: UUID) -> bool:
+        if await self._users.get_by_id(target_user_id) is None:
+            raise AppError(ErrorCode.NOT_FOUND)
+        return await self._blocks.exists_between(current_user_id, target_user_id)
