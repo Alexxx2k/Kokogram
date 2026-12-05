@@ -277,6 +277,27 @@
               <div id="chat-emoji-grid" class="chat-emoji-grid"></div>
             </div>
 
+            <div id="chat-gif-panel" class="chat-popup-panel chat-gif-panel" role="dialog" aria-label="Поиск и тренды GIF" aria-hidden="true">
+              <div class="chat-popup-header">
+                <span class="chat-popup-title">ПОИСК И ТРЕНДЫ GIF</span>
+                <button type="button" id="btn-close-gif-panel" class="chat-popup-close" aria-label="Закрыть панель GIF">×</button>
+              </div>
+              <div class="chat-gif-search-row">
+                <input
+                  type="text"
+                  id="input-gif-search"
+                  class="form-input chat-gif-search-input"
+                  placeholder="Поиск GIF..."
+                  autocomplete="off"
+                  spellcheck="false"
+                  aria-label="Поиск GIF"
+                >
+                <span id="chat-gif-counter" class="char-counter">0 / 20</span>
+              </div>
+              <div id="chat-gif-state" class="chat-gif-state" role="status" aria-live="polite"></div>
+              <div id="chat-gif-grid" class="chat-gif-grid"></div>
+            </div>
+
             <form id="chat-composer" class="chat-composer" novalidate>
               <div id="chat-composer-banner" class="chat-composer-banner" aria-live="polite">
                 <div class="chat-composer-banner-content">
@@ -321,6 +342,10 @@
                   <button type="button" id="btn-chat-emoji" class="chat-tool-btn" title="Эмодзи" aria-expanded="false" aria-controls="chat-emoji-panel">
                     <span class="chat-tool-icon" aria-hidden="true">😀</span>
                     <span class="chat-tool-label">ЭМОДЗИ</span>
+                  </button>
+                  <button type="button" id="btn-chat-gif" class="chat-tool-btn" title="GIF" aria-expanded="false" aria-controls="chat-gif-panel">
+                    <span class="chat-tool-icon" aria-hidden="true">🎞️</span>
+                    <span class="chat-tool-label">GIF</span>
                   </button>
                 </div>
                 <textarea

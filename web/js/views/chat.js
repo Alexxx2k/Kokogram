@@ -9,6 +9,7 @@
  *  - Message composer: 2000 code-point counter, B/I/S formatting toolbar, emoji panel & text sending.
  *  - Message context menu: reply quotes, 24h editing, delete (scope=me/all).
  *  - File & image attachments: multipart upload (<= 50 MiB), previews, downloads & signed URL refresh.
+ *  - GIF panel: trending (GET /gifs/trending), search (GET /gifs/search?q=, <= 20 chars) & send.
  */
 
 import { ApiError, api } from '../api.js';
@@ -36,6 +37,8 @@ const MAX_COMPOSER_HEIGHT_PX = 128;
 const EDIT_WINDOW_MS = 24 * 60 * 60 * 1000;
 const REPLY_PREVIEW_LIMIT = 50;
 const MAX_FILE_BYTES = 50 * 1024 * 1024; // 52 428 800 bytes (NF_Units_1)
+const MAX_GIF_QUERY_LENGTH = 20;
+const GIF_SEARCH_DEBOUNCE_MS = 300;
 
 function formatFileSize(bytes) {
   if (!Number.isFinite(bytes) || bytes < 0) return '';
@@ -137,7 +140,7 @@ export function initChatView({ onToast } = {}) {
   const historyLoaderEl = document.getElementById('chat-history-loader');
   const messagesListEl = document.getElementById('chat-messages-list');
 
-  // Composer, Banner, Files, Emoji & Context Menu (Steps 2-4)
+  // Composer, Banner, Files, Emoji, GIF & Context Menu (Steps 2-5)
   const composerFormEl = document.getElementById('chat-composer');
   const composerBannerEl = document.getElementById('chat-composer-banner');
   const composerBannerTitleEl = document.getElementById('chat-composer-banner-title');
@@ -158,6 +161,13 @@ export function initChatView({ onToast } = {}) {
   const emojiPanelEl = document.getElementById('chat-emoji-panel');
   const btnCloseEmojiPanel = document.getElementById('btn-close-emoji-panel');
   const emojiGridEl = document.getElementById('chat-emoji-grid');
+  const btnGifToggle = document.getElementById('btn-chat-gif');
+  const gifPanelEl = document.getElementById('chat-gif-panel');
+  const btnCloseGifPanel = document.getElementById('btn-close-gif-panel');
+  const inputGifSearchEl = document.getElementById('input-gif-search');
+  const gifCounterEl = document.getElementById('chat-gif-counter');
+  const gifStateEl = document.getElementById('chat-gif-state');
+  const gifGridEl = document.getElementById('chat-gif-grid');
   const inputEl = document.getElementById('chat-input');
   const sendBtnEl = document.getElementById('btn-chat-send');
   const contextMenuEl = document.getElementById('chat-context-menu');
@@ -187,6 +197,14 @@ export function initChatView({ onToast } = {}) {
     pendingStyles: new Set(),
     pendingStylesCursor: null,
     emojiPanelOpen: false,
+    gifPanelOpen: false,
+    gifQuery: '',
+    gifItems: [],
+    gifLoading: false,
+    gifError: null,
+    gifSending: false,
+    gifRequestEpoch: 0,
+    gifDebounceTimer: null,
     sending: false,
     replyTo: null,
     editingMessage: null,
@@ -381,13 +399,9 @@ export function initChatView({ onToast } = {}) {
 
     if (msg.attachment) {
       if (msg.attachment.kind === 'file') {
-        const attEl = createFileAttachmentElement(msg);
-        bubble.appendChild(attEl);
-      } else {
-        const attStub = document.createElement('div');
-        attStub.className = 'message-attachment-stub';
-        attStub.textContent = '[GIF-анимация]';
-        bubble.appendChild(attStub);
+        bubble.appendChild(createFileAttachmentElement(msg));
+      } else if (msg.attachment.kind === 'gif') {
+        bubble.appendChild(createGifAttachmentElement(msg));
       }
     }
 
@@ -771,8 +785,12 @@ export function initChatView({ onToast } = {}) {
   }
 
   function syncAttachmentControlsForMode() {
+    const isEditing = Boolean(state.editingMessage);
     if (btnFileAttach) {
-      btnFileAttach.disabled = Boolean(state.editingMessage);
+      btnFileAttach.disabled = isEditing;
+    }
+    if (btnGifToggle) {
+      btnGifToggle.disabled = isEditing;
     }
   }
 
@@ -892,6 +910,41 @@ export function initChatView({ onToast } = {}) {
     return wrapper;
   }
 
+  function createGifAttachmentElement(msg) {
+    const att = msg.attachment;
+    const wrap = document.createElement('div');
+    wrap.className = 'message-gif-wrap';
+
+    if (att?.url) {
+      const img = document.createElement('img');
+      img.className = 'message-gif-img';
+      img.src = att.url;
+      img.alt = 'GIF-анимация';
+      img.loading = 'lazy';
+      img.addEventListener(
+        'error',
+        () => {
+          if (img.parentNode === wrap) {
+            wrap.textContent = '';
+            const fallback = document.createElement('div');
+            fallback.className = 'message-gif-fallback';
+            fallback.textContent = 'GIF ANIMATION (Giphy)';
+            wrap.appendChild(fallback);
+          }
+        },
+        { once: true },
+      );
+      wrap.appendChild(img);
+    } else {
+      const fallback = document.createElement('div');
+      fallback.className = 'message-gif-fallback';
+      fallback.textContent = 'GIF ANIMATION (Giphy)';
+      wrap.appendChild(fallback);
+    }
+
+    return wrap;
+  }
+
   function cancelComposerMode() {
     if (state.editingMessage) {
       state.editingMessage = null;
@@ -921,6 +974,7 @@ export function initChatView({ onToast } = {}) {
     state.replyTo = null;
     state.editingMessage = msg;
     clearFileSelection();
+    toggleGifPanel(false);
     state.pendingStyles.clear();
     state.pendingStylesCursor = null;
 
@@ -1096,6 +1150,9 @@ export function initChatView({ onToast } = {}) {
 
   function toggleEmojiPanel(forceOpen) {
     const next = typeof forceOpen === 'boolean' ? forceOpen : !state.emojiPanelOpen;
+    if (next && state.gifPanelOpen) {
+      toggleGifPanel(false);
+    }
     state.emojiPanelOpen = next;
     if (emojiPanelEl) {
       emojiPanelEl.classList.toggle('is-open', next);
@@ -1104,6 +1161,151 @@ export function initChatView({ onToast } = {}) {
     if (btnEmojiToggle) {
       btnEmojiToggle.classList.toggle('is-active', next);
       btnEmojiToggle.setAttribute('aria-expanded', next ? 'true' : 'false');
+    }
+  }
+
+  function updateGifCounter() {
+    if (!gifCounterEl) return;
+    const len = codePointLength(state.gifQuery);
+    gifCounterEl.textContent = `${len} / ${MAX_GIF_QUERY_LENGTH}`;
+    gifCounterEl.classList.toggle('is-limit', len === MAX_GIF_QUERY_LENGTH);
+    gifCounterEl.classList.toggle('is-over', len > MAX_GIF_QUERY_LENGTH);
+  }
+
+  function renderGifPanel() {
+    if (gifStateEl) {
+      gifStateEl.textContent = '';
+      gifStateEl.classList.remove('is-visible', 'is-error');
+
+      if (state.gifLoading) {
+        gifStateEl.textContent = 'Загрузка GIF...';
+        gifStateEl.classList.add('is-visible');
+      } else if (state.gifError) {
+        gifStateEl.classList.add('is-visible', 'is-error');
+        const msgSpan = document.createElement('span');
+        msgSpan.textContent = state.gifError;
+        gifStateEl.appendChild(msgSpan);
+
+        if (codePointLength(state.gifQuery) <= MAX_GIF_QUERY_LENGTH) {
+          const retryBtn = document.createElement('button');
+          retryBtn.type = 'button';
+          retryBtn.className = 'chat-history-btn';
+          retryBtn.textContent = 'Повторить';
+          retryBtn.addEventListener('click', () => fetchGifList(state.gifQuery));
+          gifStateEl.appendChild(retryBtn);
+        }
+      } else if (state.gifItems.length === 0) {
+        gifStateEl.textContent = 'Ничего не найдено';
+        gifStateEl.classList.add('is-visible');
+      }
+    }
+
+    if (gifGridEl) {
+      gifGridEl.textContent = '';
+      if (!state.gifLoading && !state.gifError && state.gifItems.length > 0) {
+        const fragment = document.createDocumentFragment();
+        for (const gif of state.gifItems) {
+          const itemBtn = document.createElement('button');
+          itemBtn.type = 'button';
+          itemBtn.className = 'chat-gif-item';
+          itemBtn.disabled = state.gifSending;
+          itemBtn.title = gif?.id ? `Отправить GIF (${gif.id})` : 'Отправить GIF';
+          itemBtn.setAttribute('aria-label', itemBtn.title);
+
+          const previewSrc = gif?.preview_url || gif?.url;
+          if (previewSrc) {
+            const img = document.createElement('img');
+            img.className = 'chat-gif-thumb';
+            img.src = previewSrc;
+            img.alt = gif?.id ? `GIF ${gif.id}` : 'GIF';
+            img.loading = 'lazy';
+            img.addEventListener(
+              'error',
+              () => {
+                if (img.parentNode === itemBtn) {
+                  itemBtn.textContent = '';
+                  const fb = document.createElement('span');
+                  fb.className = 'chat-gif-fallback';
+                  fb.textContent = gif?.id ? `GIF #${gif.id}` : 'GIF';
+                  itemBtn.appendChild(fb);
+                }
+              },
+              { once: true },
+            );
+            itemBtn.appendChild(img);
+          } else {
+            const fb = document.createElement('span');
+            fb.className = 'chat-gif-fallback';
+            fb.textContent = gif?.id ? `GIF #${gif.id}` : 'GIF';
+            itemBtn.appendChild(fb);
+          }
+
+          itemBtn.addEventListener('click', () => handleGifPick(gif));
+          fragment.appendChild(itemBtn);
+        }
+        gifGridEl.appendChild(fragment);
+      }
+    }
+  }
+
+  function resetGifPanelState() {
+    if (state.gifDebounceTimer) {
+      clearTimeout(state.gifDebounceTimer);
+      state.gifDebounceTimer = null;
+    }
+    state.gifRequestEpoch += 1;
+    state.gifPanelOpen = false;
+    state.gifQuery = '';
+    state.gifItems = [];
+    state.gifLoading = false;
+    state.gifError = null;
+    state.gifSending = false;
+    if (inputGifSearchEl) {
+      inputGifSearchEl.value = '';
+    }
+    if (gifPanelEl) {
+      gifPanelEl.classList.remove('is-open');
+      gifPanelEl.setAttribute('aria-hidden', 'true');
+    }
+    if (btnGifToggle) {
+      btnGifToggle.classList.remove('is-active');
+      btnGifToggle.setAttribute('aria-expanded', 'false');
+    }
+    updateGifCounter();
+    renderGifPanel();
+  }
+
+  function toggleGifPanel(forceOpen) {
+    const next = typeof forceOpen === 'boolean' ? forceOpen : !state.gifPanelOpen;
+    if (next && state.editingMessage) {
+      return;
+    }
+
+    if (next) {
+      if (state.emojiPanelOpen) {
+        toggleEmojiPanel(false);
+      }
+      closeContextMenu();
+      state.gifPanelOpen = true;
+      state.gifQuery = '';
+      state.gifItems = [];
+      state.gifError = null;
+      if (inputGifSearchEl) {
+        inputGifSearchEl.value = '';
+      }
+      updateGifCounter();
+      if (gifPanelEl) {
+        gifPanelEl.classList.add('is-open');
+        gifPanelEl.setAttribute('aria-hidden', 'false');
+      }
+      if (btnGifToggle) {
+        btnGifToggle.classList.add('is-active');
+        btnGifToggle.setAttribute('aria-expanded', 'true');
+      }
+      fetchGifList('');
+      inputGifSearchEl?.focus();
+    } else {
+      resetGifPanelState();
     }
   }
 
@@ -1570,6 +1772,9 @@ export function initChatView({ onToast } = {}) {
       if (err.status === 413 || err.code === 'file_too_large') {
         return 'Ошибка (file_too_large): Размер файла превышает 50 МБ (52 428 800 байт)';
       }
+      if (err.code === 'gif_unavailable') {
+        return 'Ошибка (gif_unavailable): Сервис GIF временно недоступен';
+      }
       if (err.code === 'edit_window_expired') {
         return 'Ошибка (edit_window_expired): Редактировать сообщение можно только в течение 24 часов после отправки';
       }
@@ -1584,9 +1789,137 @@ export function initChatView({ onToast } = {}) {
         if (reasons.includes('out_of_bounds')) {
           return 'Ошибка (out_of_bounds): Некорректные границы форматирования';
         }
+        if (reasons.includes('gif_invalid')) {
+          return 'Ошибка (gif_invalid): Некорректный или недопустимый адрес GIF';
+        }
+        if (reasons.includes('query_too_long')) {
+          return 'Ошибка (query_too_long): Запрос не должен превышать 20 символов';
+        }
       }
     }
     return formatApiError(err, fallback);
+  }
+
+  async function fetchGifList(rawQuery) {
+    if (!state.isActive || !state.gifPanelOpen) return;
+
+    const queryText = typeof rawQuery === 'string' ? rawQuery : '';
+    state.gifRequestEpoch += 1;
+    const reqToken = state.gifRequestEpoch;
+    const sessEpoch = state.sessionEpoch;
+
+    if (codePointLength(queryText) > MAX_GIF_QUERY_LENGTH) {
+      state.gifLoading = false;
+      state.gifItems = [];
+      state.gifError = 'Ошибка (query_too_long): Поисковый запрос не должен превышать 20 символов';
+      renderGifPanel();
+      return;
+    }
+
+    const trimmed = queryText.trim();
+    const endpoint = trimmed ? `/gifs/search?q=${encodeURIComponent(trimmed)}` : '/gifs/trending';
+
+    state.gifLoading = true;
+    state.gifError = null;
+    renderGifPanel();
+
+    try {
+      const payload = await api.get(endpoint);
+      if (
+        !state.isActive ||
+        sessEpoch !== state.sessionEpoch ||
+        reqToken !== state.gifRequestEpoch ||
+        !state.gifPanelOpen
+      ) {
+        return;
+      }
+
+      state.gifLoading = false;
+      state.gifItems = Array.isArray(payload?.items) ? payload.items : [];
+      renderGifPanel();
+    } catch (err) {
+      if (
+        !state.isActive ||
+        sessEpoch !== state.sessionEpoch ||
+        reqToken !== state.gifRequestEpoch ||
+        !state.gifPanelOpen
+      ) {
+        return;
+      }
+
+      state.gifLoading = false;
+      state.gifItems = [];
+      if (err instanceof ApiError && (err.code === 'gif_unavailable' || err.status === 503)) {
+        state.gifError = 'Ошибка (gif_unavailable): Сервис GIF временно недоступен';
+      } else {
+        state.gifError = mapValidationSendError(err, 'Не удалось загрузить GIF');
+      }
+      renderGifPanel();
+    }
+  }
+
+  async function handleGifPick(gif) {
+    if (
+      !state.isActive ||
+      !state.activeChat ||
+      !gif?.url ||
+      state.sending ||
+      state.gifSending ||
+      state.editingMessage
+    ) {
+      return;
+    }
+
+    const chatId = state.activeChat.id;
+    const chatToken = state.chatEpoch;
+    const sessEpoch = state.sessionEpoch;
+    const replyToId = state.replyTo ? state.replyTo.id : null;
+
+    state.gifSending = true;
+    state.gifError = null;
+    renderGifPanel();
+
+    try {
+      const created = await api.post(`/chats/${encodeURIComponent(chatId)}/messages`, {
+        gif_url: gif.url,
+        reply_to_id: replyToId,
+      });
+
+      if (
+        !state.isActive ||
+        chatToken !== state.chatEpoch ||
+        sessEpoch !== state.sessionEpoch ||
+        state.activeChat?.id !== chatId
+      ) {
+        return;
+      }
+
+      state.replyTo = null;
+      state.gifSending = false;
+      updateComposerBanner();
+      syncAttachmentControlsForMode();
+      toggleGifPanel(false);
+      appendMessageToDom(created);
+      scrollToBottom();
+    } catch (err) {
+      if (
+        !state.isActive ||
+        chatToken !== state.chatEpoch ||
+        sessEpoch !== state.sessionEpoch ||
+        state.activeChat?.id !== chatId
+      ) {
+        return;
+      }
+
+      state.gifSending = false;
+      const msg = mapValidationSendError(err, 'Не удалось отправить GIF');
+      if (state.gifPanelOpen) {
+        state.gifError = msg;
+        renderGifPanel();
+      } else {
+        setComposerError(msg);
+      }
+    }
   }
 
   async function handleSendSubmit(e) {
@@ -1885,6 +2218,47 @@ export function initChatView({ onToast } = {}) {
     });
   }
 
+  if (btnGifToggle) {
+    btnGifToggle.addEventListener('mousedown', (e) => {
+      e.preventDefault();
+    });
+    btnGifToggle.addEventListener('click', () => {
+      toggleGifPanel();
+    });
+  }
+
+  if (btnCloseGifPanel) {
+    btnCloseGifPanel.addEventListener('click', () => {
+      toggleGifPanel(false);
+    });
+  }
+
+  if (inputGifSearchEl) {
+    inputGifSearchEl.addEventListener('input', () => {
+      state.gifQuery = inputGifSearchEl.value;
+      updateGifCounter();
+      if (state.gifDebounceTimer) {
+        clearTimeout(state.gifDebounceTimer);
+        state.gifDebounceTimer = null;
+      }
+      state.gifDebounceTimer = setTimeout(() => {
+        state.gifDebounceTimer = null;
+        fetchGifList(state.gifQuery);
+      }, GIF_SEARCH_DEBOUNCE_MS);
+    });
+
+    inputGifSearchEl.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        if (state.gifDebounceTimer) {
+          clearTimeout(state.gifDebounceTimer);
+          state.gifDebounceTimer = null;
+        }
+        fetchGifList(state.gifQuery);
+      }
+    });
+  }
+
   document.addEventListener('click', (e) => {
     const target = e.target;
     if (state.contextMenuMessageId && contextMenuEl && !contextMenuEl.contains(target)) {
@@ -1899,12 +2273,25 @@ export function initChatView({ onToast } = {}) {
     ) {
       toggleEmojiPanel(false);
     }
+    if (
+      state.gifPanelOpen &&
+      gifPanelEl &&
+      !gifPanelEl.contains(target) &&
+      btnGifToggle &&
+      !btnGifToggle.contains(target)
+    ) {
+      toggleGifPanel(false);
+    }
   });
 
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
       if (state.contextMenuMessageId) {
         closeContextMenu();
+        return;
+      }
+      if (state.gifPanelOpen) {
+        toggleGifPanel(false);
         return;
       }
       if (state.emojiPanelOpen) {
@@ -1951,6 +2338,7 @@ export function initChatView({ onToast } = {}) {
     clearFileSelection();
     closeContextMenu();
     toggleEmojiPanel(false);
+    toggleGifPanel(false);
     resetComposerDraft();
     updateComposerBanner();
     syncAttachmentControlsForMode();
@@ -1978,6 +2366,7 @@ export function initChatView({ onToast } = {}) {
     clearFileSelection();
     closeContextMenu();
     toggleEmojiPanel(false);
+    toggleGifPanel(false);
     resetComposerDraft();
     updateComposerBanner();
     syncAttachmentControlsForMode();
