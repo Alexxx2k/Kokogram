@@ -9,6 +9,7 @@
   <link href="https://fonts.googleapis.com/css2?family=Press+Start+2P&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="css/auth.css">
   <link rel="stylesheet" href="css/app.css">
+  <link rel="stylesheet" href="css/chat.css">
 </head>
 <body>
 
@@ -262,12 +263,11 @@
             </div>
           </header>
 
-          <div class="chat-messages-stub">
-            <div class="stub-badge">MESSAGES // NEXT TICKET</div>
-            <div class="stub-title">Область сообщений</div>
-            <p class="stub-desc">
-              Лента сообщений, отправка текста, вложения и GIF появятся в следующем обновлении.
-            </p>
+          <div id="chat-view" class="chat-view">
+            <div id="chat-messages" class="chat-messages" role="log" aria-live="polite" aria-label="История сообщений">
+              <div id="chat-history-loader" class="chat-history-loader"></div>
+              <div id="chat-messages-list" class="chat-messages-list"></div>
+            </div>
           </div>
         </div>
       </section>

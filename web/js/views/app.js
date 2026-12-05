@@ -15,6 +15,7 @@ import authService from '../auth.js';
 import { codePointLength } from '../formatting.js';
 import { formatApiError, formatShortTime, renderAvatar } from '../utils.js';
 import wsClient from '../ws.js';
+import { initChatView } from './chat.js';
 
 const USERNAME_PATTERN = /^[A-Za-z0-9_]+$/;
 const MAX_AVATAR_BYTES = 5 * 1024 * 1024; // 5 242 880 bytes (NF_Units_1)
@@ -138,6 +139,8 @@ export function initAppView() {
     wsUnsubscribers: [],
     toastTimer: null,
   };
+
+  const chatView = initChatView();
 
   /* ==========================================================================
      Helpers
@@ -864,6 +867,7 @@ export function initAppView() {
     if (!chat) {
       if (chatPaneEmpty) chatPaneEmpty.classList.remove('is-hidden');
       if (chatPaneActive) chatPaneActive.classList.remove('is-visible');
+      chatView.clear();
       return;
     }
 
@@ -929,6 +933,8 @@ export function initAppView() {
     if (btnChatHeaderProfile) {
       btnChatHeaderProfile.style.display = isGroup ? 'none' : '';
     }
+
+    chatView.openChat(chat);
   }
 
   /* ==========================================================================
@@ -1351,6 +1357,7 @@ export function initAppView() {
 
       state.currentUser = updatedUser;
       setStoredUser(updatedUser);
+      chatView.setCurrentUser(updatedUser);
       renderCurrentUser();
       showToast('Аватар обновлён');
     } catch (err) {
@@ -1419,6 +1426,7 @@ export function initAppView() {
 
       state.currentUser = updatedUser;
       setStoredUser(updatedUser);
+      chatView.setCurrentUser(updatedUser);
       renderCurrentUser();
       if (inputMyUsername) inputMyUsername.value = updatedUser.username || '';
       if (inputMyStatus) inputMyStatus.value = updatedUser.status || '';
@@ -1676,6 +1684,7 @@ export function initAppView() {
     state.isActive = true;
     state.currentUser = user;
     if (viewApp) viewApp.classList.add('is-active');
+    chatView.activate(user);
     renderCurrentUser();
 
     if (!wasActive) {
@@ -1722,6 +1731,7 @@ export function initAppView() {
     state.activePresenceSubscriptions.clear();
     clearSearch();
     closeAllModals();
+    chatView.deactivate();
     if (viewApp) viewApp.classList.remove('is-active');
     renderChatList();
     renderActiveChat();
