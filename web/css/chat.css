@@ -211,14 +211,6 @@
   opacity: 0.8;
 }
 
-.message-attachment-stub {
-  font-size: 12px;
-  color: var(--yellow);
-  padding: 6px 8px;
-  border: 1px dashed var(--border-muted);
-  border-radius: 2px;
-}
-
 /* Message Footer Metadata (edited, timestamp, checkmarks) */
 .message-meta {
   display: flex;
