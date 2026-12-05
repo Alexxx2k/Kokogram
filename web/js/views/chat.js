@@ -7,6 +7,8 @@
  *  - Group member username resolution (GET /chats/{chat_id}/members + GET /users/{user_id} fallback).
  *  - Marking chat as read (POST /chats/{chat_id}/read) and rendering ✓ / ✓✓ delivery/read statuses.
  *  - Message composer: 2000 code-point counter, B/I/S formatting toolbar, emoji panel & text sending.
+ *  - Message context menu: reply quotes, 24h editing, delete (scope=me/all).
+ *  - File & image attachments: multipart upload (<= 50 MiB), previews, downloads & signed URL refresh.
  */
 
 import { ApiError, api } from '../api.js';
@@ -33,6 +35,15 @@ const SCROLL_TOP_THRESHOLD_PX = 48;
 const MAX_COMPOSER_HEIGHT_PX = 128;
 const EDIT_WINDOW_MS = 24 * 60 * 60 * 1000;
 const REPLY_PREVIEW_LIMIT = 50;
+const MAX_FILE_BYTES = 50 * 1024 * 1024; // 52 428 800 bytes (NF_Units_1)
+
+function formatFileSize(bytes) {
+  if (!Number.isFinite(bytes) || bytes < 0) return '';
+  if (bytes < 1024) return `${bytes} Б`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} КБ`;
+  const mb = bytes / (1024 * 1024);
+  return `${Number.isInteger(mb) ? mb : mb.toFixed(2).replace(/\.?0+$/, '')} МБ`;
+}
 
 function computeInsertedCodePointRange(oldText, newText, newCursorOffset) {
   const prevChars = Array.from(typeof oldText === 'string' ? oldText : String(oldText ?? ''));
@@ -126,12 +137,19 @@ export function initChatView({ onToast } = {}) {
   const historyLoaderEl = document.getElementById('chat-history-loader');
   const messagesListEl = document.getElementById('chat-messages-list');
 
-  // Composer, Banner, Emoji & Context Menu (Steps 2-3)
+  // Composer, Banner, Files, Emoji & Context Menu (Steps 2-4)
   const composerFormEl = document.getElementById('chat-composer');
   const composerBannerEl = document.getElementById('chat-composer-banner');
   const composerBannerTitleEl = document.getElementById('chat-composer-banner-title');
   const composerBannerPreviewEl = document.getElementById('chat-composer-banner-preview');
   const btnCancelComposerMode = document.getElementById('btn-cancel-composer-mode');
+  const fileChipEl = document.getElementById('chat-file-chip');
+  const fileChipIconEl = document.getElementById('chat-file-chip-icon');
+  const fileChipNameEl = document.getElementById('chat-file-chip-name');
+  const fileChipSizeEl = document.getElementById('chat-file-chip-size');
+  const btnRemoveFile = document.getElementById('btn-remove-chat-file');
+  const fileInputEl = document.getElementById('chat-file-input');
+  const btnFileAttach = document.getElementById('btn-chat-file');
   const composerErrorEl = document.getElementById('chat-composer-error');
   const formatPreviewEl = document.getElementById('chat-format-preview');
   const charCounterEl = document.getElementById('chat-char-counter');
@@ -163,6 +181,7 @@ export function initChatView({ onToast } = {}) {
     olderError: null,
     userProfiles: new Map(),
     pendingUserFetches: new Set(),
+    pendingMessageRefreshes: new Map(),
     draftText: '',
     draftEntities: [],
     pendingStyles: new Set(),
@@ -171,6 +190,7 @@ export function initChatView({ onToast } = {}) {
     sending: false,
     replyTo: null,
     editingMessage: null,
+    selectedFile: null,
     contextMenuMessageId: null,
     highlightTimer: null,
   };
@@ -359,19 +379,23 @@ export function initChatView({ onToast } = {}) {
       }
     }
 
+    if (msg.attachment) {
+      if (msg.attachment.kind === 'file') {
+        const attEl = createFileAttachmentElement(msg);
+        bubble.appendChild(attEl);
+      } else {
+        const attStub = document.createElement('div');
+        attStub.className = 'message-attachment-stub';
+        attStub.textContent = '[GIF-анимация]';
+        bubble.appendChild(attStub);
+      }
+    }
+
     if (typeof msg.text === 'string' && msg.text.length > 0) {
       const textEl = document.createElement('div');
       textEl.className = 'message-text';
       textEl.appendChild(renderFormattedText(msg.text, msg.entities || []));
       bubble.appendChild(textEl);
-    } else if (msg.attachment) {
-      const attStub = document.createElement('div');
-      attStub.className = 'message-attachment-stub';
-      attStub.textContent =
-        msg.attachment.kind === 'gif'
-          ? '[GIF-анимация]'
-          : `[Файл: ${msg.attachment.file_name || 'вложение'}]`;
-      bubble.appendChild(attStub);
     }
 
     const metaEl = document.createElement('div');
@@ -746,6 +770,128 @@ export function initChatView({ onToast } = {}) {
     }
   }
 
+  function syncAttachmentControlsForMode() {
+    if (btnFileAttach) {
+      btnFileAttach.disabled = Boolean(state.editingMessage);
+    }
+  }
+
+  function renderFileChip() {
+    if (!fileChipEl) return;
+    const file = state.selectedFile;
+    if (!file) {
+      fileChipEl.classList.remove('is-visible');
+      if (fileChipNameEl) fileChipNameEl.textContent = '';
+      if (fileChipSizeEl) fileChipSizeEl.textContent = '';
+      return;
+    }
+
+    const isImg = typeof file.type === 'string' && file.type.startsWith('image/');
+    if (fileChipIconEl) fileChipIconEl.textContent = isImg ? '🖼️' : '📎';
+    if (fileChipNameEl) fileChipNameEl.textContent = file.name || 'file';
+    if (fileChipSizeEl) fileChipSizeEl.textContent = formatFileSize(file.size);
+    fileChipEl.classList.add('is-visible');
+  }
+
+  function clearFileSelection() {
+    state.selectedFile = null;
+    if (fileInputEl) {
+      fileInputEl.value = '';
+    }
+    renderFileChip();
+  }
+
+  function createFileAttachmentElement(msg) {
+    const att = msg.attachment;
+    const wrapper = document.createElement('div');
+    wrapper.className = 'message-attachment';
+
+    const fileName = att.file_name || 'file';
+    const isImg = Boolean(
+      att.preview_url || (typeof att.mime_type === 'string' && att.mime_type.startsWith('image/')),
+    );
+
+    const downloadLink = document.createElement('a');
+    downloadLink.className = 'btn btn-cyan btn-sm message-file-download';
+    downloadLink.href = att.url || '#';
+    downloadLink.download = fileName;
+    downloadLink.textContent = '⬇ Скачать';
+    downloadLink.addEventListener('click', (e) => {
+      e.preventDefault();
+      handleDownloadAttachment(msg.id, downloadLink);
+    });
+
+    if (att.preview_url) {
+      const imageWrap = document.createElement('div');
+      imageWrap.className = 'message-image-wrap';
+
+      const img = document.createElement('img');
+      img.className = 'message-image-preview';
+      img.src = att.preview_url;
+      img.alt = fileName;
+      img.loading = 'lazy';
+      img.title = `Скачать ${fileName}`;
+      img.addEventListener('click', () => handleDownloadAttachment(msg.id, downloadLink));
+
+      let refreshedOnce = false;
+      img.addEventListener('error', async () => {
+        if (refreshedOnce || !state.isActive) return;
+        refreshedOnce = true;
+        const fresh = await refreshMessageUrls(msg.id);
+        if (fresh?.attachment?.preview_url && img.isConnected) {
+          if (fresh.attachment.url) {
+            downloadLink.href = fresh.attachment.url;
+          }
+          img.src = fresh.attachment.preview_url;
+          return;
+        }
+        if (img.isConnected) {
+          imageWrap.textContent = '';
+          const fallbackEl = document.createElement('div');
+          fallbackEl.className = 'message-image-fallback';
+          fallbackEl.textContent = 'Превью недоступно';
+          imageWrap.appendChild(fallbackEl);
+        }
+      });
+
+      imageWrap.appendChild(img);
+      wrapper.appendChild(imageWrap);
+    }
+
+    const card = document.createElement('div');
+    card.className = 'message-file-card';
+
+    const main = document.createElement('div');
+    main.className = 'message-file-main';
+
+    const icon = document.createElement('span');
+    icon.className = 'message-file-icon';
+    icon.setAttribute('aria-hidden', 'true');
+    icon.textContent = isImg ? '🖼️' : '📄';
+
+    const info = document.createElement('div');
+    info.className = 'message-file-info';
+
+    const nameEl = document.createElement('div');
+    nameEl.className = 'message-file-name';
+    nameEl.textContent = fileName;
+    nameEl.title = fileName;
+
+    const metaEl = document.createElement('div');
+    metaEl.className = 'message-file-meta';
+    metaEl.textContent = formatFileSize(att.size_bytes) || att.mime_type || 'Файл';
+
+    info.appendChild(nameEl);
+    info.appendChild(metaEl);
+    main.appendChild(icon);
+    main.appendChild(info);
+    card.appendChild(main);
+    card.appendChild(downloadLink);
+    wrapper.appendChild(card);
+
+    return wrapper;
+  }
+
   function cancelComposerMode() {
     if (state.editingMessage) {
       state.editingMessage = null;
@@ -754,6 +900,7 @@ export function initChatView({ onToast } = {}) {
       state.replyTo = null;
     }
     updateComposerBanner();
+    syncAttachmentControlsForMode();
   }
 
   function startReply(msg) {
@@ -765,6 +912,7 @@ export function initChatView({ onToast } = {}) {
     state.replyTo = msg;
     setComposerError('');
     updateComposerBanner();
+    syncAttachmentControlsForMode();
     inputEl?.focus();
   }
 
@@ -772,6 +920,7 @@ export function initChatView({ onToast } = {}) {
     if (!msg?.id) return;
     state.replyTo = null;
     state.editingMessage = msg;
+    clearFileSelection();
     state.pendingStyles.clear();
     state.pendingStylesCursor = null;
 
@@ -792,6 +941,7 @@ export function initChatView({ onToast } = {}) {
     updateFormatPreview();
     updateFormatToolbarState();
     updateComposerBanner();
+    syncAttachmentControlsForMode();
   }
 
   function closeContextMenu() {
@@ -1321,8 +1471,105 @@ export function initChatView({ onToast } = {}) {
     }
   }
 
+  async function refreshMessageUrls(messageId) {
+    if (!messageId || !state.isActive) return null;
+    if (state.pendingMessageRefreshes.has(messageId)) {
+      return state.pendingMessageRefreshes.get(messageId);
+    }
+
+    const chatToken = state.chatEpoch;
+    const sessEpoch = state.sessionEpoch;
+
+    const task = (async () => {
+      try {
+        const fresh = await api.get(`/messages/${encodeURIComponent(messageId)}`);
+        if (!state.isActive || sessEpoch !== state.sessionEpoch || chatToken !== state.chatEpoch) {
+          return null;
+        }
+        state.messageMap.set(fresh.id, fresh);
+        const idx = state.messages.findIndex((m) => m.id === fresh.id);
+        if (idx >= 0) {
+          state.messages[idx] = fresh;
+        }
+        return fresh;
+      } catch {
+        return null;
+      } finally {
+        state.pendingMessageRefreshes.delete(messageId);
+      }
+    })();
+
+    state.pendingMessageRefreshes.set(messageId, task);
+    return task;
+  }
+
+  async function handleDownloadAttachment(messageId, linkEl) {
+    if (!messageId || !state.isActive) return;
+
+    let currentMsg = state.messageMap.get(messageId);
+    let url = currentMsg?.attachment?.url;
+    const fileName = currentMsg?.attachment?.file_name || 'attachment';
+
+    if (linkEl) linkEl.classList.add('is-loading');
+
+    try {
+      if (!url) {
+        currentMsg = await refreshMessageUrls(messageId);
+        url = currentMsg?.attachment?.url;
+      }
+      if (!url) {
+        notifyError('Не удалось получить ссылку на скачивание файла');
+        return;
+      }
+
+      let resp = await fetch(url);
+      if (resp.status === 401) {
+        const fresh = await refreshMessageUrls(messageId);
+        const freshUrl = fresh?.attachment?.url;
+        if (freshUrl) {
+          if (linkEl && linkEl.isConnected) {
+            linkEl.href = freshUrl;
+          }
+          resp = await fetch(freshUrl);
+        }
+      }
+
+      if (!resp.ok) {
+        let errorPayload = null;
+        const ct = resp.headers.get('content-type') || '';
+        if (ct.includes('application/json')) {
+          try {
+            errorPayload = await resp.json();
+          } catch {
+            errorPayload = null;
+          }
+        }
+        const err = new ApiError(resp.status, errorPayload);
+        notifyError(formatApiError(err, 'Не удалось скачать файл'));
+        return;
+      }
+
+      const blob = await resp.blob();
+      const objectUrl = URL.createObjectURL(blob);
+      const tempAnchor = document.createElement('a');
+      tempAnchor.href = objectUrl;
+      tempAnchor.download = currentMsg?.attachment?.file_name || fileName;
+      document.body.appendChild(tempAnchor);
+      tempAnchor.click();
+      tempAnchor.remove();
+      setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+    } catch {
+      notifyError('Ошибка соединения при скачивании файла');
+    } finally {
+      if (linkEl) linkEl.classList.remove('is-loading');
+    }
+  }
+
   function mapValidationSendError(err, fallback) {
     if (err instanceof ApiError) {
+      if (err.status === 413 || err.code === 'file_too_large') {
+        return 'Ошибка (file_too_large): Размер файла превышает 50 МБ (52 428 800 байт)';
+      }
       if (err.code === 'edit_window_expired') {
         return 'Ошибка (edit_window_expired): Редактировать сообщение можно только в течение 24 часов после отправки';
       }
@@ -1352,9 +1599,10 @@ export function initChatView({ onToast } = {}) {
     const length = codePointLength(text);
     const editingTarget = state.editingMessage;
     const hasEditingAttachment = Boolean(editingTarget?.attachment);
+    const fileToSend = !editingTarget ? state.selectedFile : null;
 
-    if (!text.trim() && !hasEditingAttachment) {
-      setComposerError('Ошибка (message_empty): Введите текст сообщения');
+    if (!text.trim() && !hasEditingAttachment && !fileToSend) {
+      setComposerError('Ошибка (message_empty): Введите текст сообщения или прикрепите файл');
       inputEl?.focus();
       return;
     }
@@ -1362,6 +1610,11 @@ export function initChatView({ onToast } = {}) {
     if (length > MAX_MESSAGE_LENGTH) {
       setComposerError('Ошибка (text_too_long): Длина сообщения не должна превышать 2000 символов');
       inputEl?.focus();
+      return;
+    }
+
+    if (fileToSend && fileToSend.size > MAX_FILE_BYTES) {
+      setComposerError('Ошибка (file_too_large): Размер файла не должен превышать 50 МБ (52 428 800 байт)');
       return;
     }
 
@@ -1397,6 +1650,7 @@ export function initChatView({ onToast } = {}) {
         resetComposerDraft();
         toggleEmojiPanel(false);
         updateComposerBanner();
+        syncAttachmentControlsForMode();
         replaceMessageInDom(updated);
 
         const nextPreview = buildReplyTextPreview(updated);
@@ -1414,11 +1668,28 @@ export function initChatView({ onToast } = {}) {
         }
       } else {
         const replyToId = state.replyTo ? state.replyTo.id : null;
-        const created = await api.post(`/chats/${encodeURIComponent(chatId)}/messages`, {
-          text,
-          entities,
-          reply_to_id: replyToId,
-        });
+        let created;
+
+        if (fileToSend) {
+          const formData = new FormData();
+          formData.append('file', fileToSend);
+          if (text.trim()) {
+            formData.append('text', text);
+            if (entities.length > 0) {
+              formData.append('entities', JSON.stringify(entities));
+            }
+          }
+          if (replyToId) {
+            formData.append('reply_to_id', replyToId);
+          }
+          created = await api.post(`/chats/${encodeURIComponent(chatId)}/messages`, formData);
+        } else {
+          created = await api.post(`/chats/${encodeURIComponent(chatId)}/messages`, {
+            text,
+            entities,
+            reply_to_id: replyToId,
+          });
+        }
 
         if (
           !state.isActive ||
@@ -1430,9 +1701,11 @@ export function initChatView({ onToast } = {}) {
         }
 
         state.replyTo = null;
+        clearFileSelection();
         resetComposerDraft();
         toggleEmojiPanel(false);
         updateComposerBanner();
+        syncAttachmentControlsForMode();
         appendMessageToDom(created);
         scrollToBottom();
       }
@@ -1485,6 +1758,44 @@ export function initChatView({ onToast } = {}) {
   if (btnCancelComposerMode) {
     btnCancelComposerMode.addEventListener('click', () => {
       cancelComposerMode();
+      inputEl?.focus();
+    });
+  }
+
+  if (btnFileAttach && fileInputEl) {
+    btnFileAttach.addEventListener('click', () => {
+      if (!state.activeChat || state.editingMessage) return;
+      fileInputEl.click();
+    });
+
+    fileInputEl.addEventListener('change', () => {
+      const file = fileInputEl.files?.[0];
+      if (!file) return;
+
+      if (file.size > MAX_FILE_BYTES) {
+        clearFileSelection();
+        setComposerError(
+          'Ошибка (file_too_large): Размер файла не должен превышать 50 МБ (52 428 800 байт)',
+        );
+        return;
+      }
+
+      if (state.editingMessage) {
+        clearFileSelection();
+        return;
+      }
+
+      state.selectedFile = file;
+      setComposerError('');
+      renderFileChip();
+      inputEl?.focus();
+    });
+  }
+
+  if (btnRemoveFile) {
+    btnRemoveFile.addEventListener('click', () => {
+      clearFileSelection();
+      setComposerError('');
       inputEl?.focus();
     });
   }
@@ -1636,10 +1947,13 @@ export function initChatView({ onToast } = {}) {
     state.olderError = null;
     state.replyTo = null;
     state.editingMessage = null;
+    state.pendingMessageRefreshes.clear();
+    clearFileSelection();
     closeContextMenu();
     toggleEmojiPanel(false);
     resetComposerDraft();
     updateComposerBanner();
+    syncAttachmentControlsForMode();
     renderInitialFeed();
   }
 
@@ -1660,10 +1974,13 @@ export function initChatView({ onToast } = {}) {
     state.activeChat = chat;
     state.replyTo = null;
     state.editingMessage = null;
+    state.pendingMessageRefreshes.clear();
+    clearFileSelection();
     closeContextMenu();
     toggleEmojiPanel(false);
     resetComposerDraft();
     updateComposerBanner();
+    syncAttachmentControlsForMode();
     loadInitialHistory(chat);
   }
 

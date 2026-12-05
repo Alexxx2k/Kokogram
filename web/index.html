@@ -285,6 +285,14 @@
                 </div>
                 <button type="button" id="btn-cancel-composer-mode" class="chat-composer-banner-close" aria-label="Отменить">×</button>
               </div>
+              <div id="chat-file-chip" class="chat-file-chip" aria-live="polite">
+                <div class="chat-file-chip-info">
+                  <span id="chat-file-chip-icon" class="chat-file-chip-icon" aria-hidden="true">📎</span>
+                  <span id="chat-file-chip-name" class="chat-file-chip-name"></span>
+                  <span id="chat-file-chip-size" class="chat-file-chip-size"></span>
+                </div>
+                <button type="button" id="btn-remove-chat-file" class="chat-composer-banner-close" aria-label="Убрать файл">×</button>
+              </div>
               <div id="chat-composer-error" class="chat-composer-error" role="alert" aria-live="polite"></div>
               <div id="chat-format-preview" class="chat-format-preview" aria-live="polite"></div>
 
@@ -305,6 +313,11 @@
 
               <div class="chat-composer-row">
                 <div class="chat-composer-tools">
+                  <input type="file" id="chat-file-input" hidden>
+                  <button type="button" id="btn-chat-file" class="chat-tool-btn" title="Прикрепить файл (до 50 МБ)">
+                    <span class="chat-tool-icon" aria-hidden="true">📎</span>
+                    <span class="chat-tool-label">ФАЙЛ</span>
+                  </button>
                   <button type="button" id="btn-chat-emoji" class="chat-tool-btn" title="Эмодзи" aria-expanded="false" aria-controls="chat-emoji-panel">
                     <span class="chat-tool-icon" aria-hidden="true">😀</span>
                     <span class="chat-tool-label">ЭМОДЗИ</span>
