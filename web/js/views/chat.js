@@ -941,7 +941,8 @@ export function initChatView({ onToast } = {}) {
 
     const chatId = chat.id;
     const peerId = chat.peer.id;
-    const checkKey = `${sessEpoch}:${chatToken}:${chatId}`;
+    const syncVer = state.blockSyncVersion;
+    const checkKey = `${sessEpoch}:${chatToken}:${syncVer}:${chatId}`;
     if (state.pendingBlockCheckKey === checkKey) {
       return;
     }
@@ -958,7 +959,6 @@ export function initChatView({ onToast } = {}) {
     state.pendingBlockCheckKey = checkKey;
     state.lastBlockCheckChatId = chatId;
     state.lastBlockCheckAt = now;
-    const syncVer = state.blockSyncVersion;
 
     try {
       const payload = await api.get(`/blocks/status/${encodeURIComponent(peerId)}`);
@@ -2692,6 +2692,7 @@ export function initChatView({ onToast } = {}) {
     state.blockedIds = nextIds;
     if (hasRemoved) {
       state.blockSyncVersion += 1;
+      state.pendingBlockCheckKey = null;
       state.peerBlockedChatIds.clear();
     }
 
