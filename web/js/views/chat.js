@@ -901,6 +901,9 @@ export function initChatView({ onToast } = {}) {
       blockBannerEl.classList.toggle('is-visible', blocked);
       blockBannerEl.setAttribute('aria-hidden', blocked ? 'false' : 'true');
     }
+    if (messagesListEl) {
+      messagesListEl.classList.toggle('is-chat-blocked', blocked);
+    }
 
     if (blocked) {
       closeContextMenu();
@@ -1201,6 +1204,11 @@ export function initChatView({ onToast } = {}) {
 
     const isOwn = Boolean(state.currentUser && msg.sender_id === state.currentUser.id);
     const blocked = isChatBlocked();
+    if (blocked && !isOwn) {
+      closeContextMenu();
+      return;
+    }
+
     const canEdit = isOwn && isWithinEditWindow(msg);
 
     state.contextMenuMessageId = msg.id;

@@ -296,6 +296,10 @@
   outline: none;
 }
 
+.chat-messages-list.is-chat-blocked .message-row.is-peer .message-menu-trigger {
+  display: none;
+}
+
 .message-row.is-highlighted .message-bubble {
   box-shadow: 0 0 0 2px var(--yellow), 0 0 18px rgba(255, 215, 0, 0.45);
   transition: box-shadow 0.25s ease;
