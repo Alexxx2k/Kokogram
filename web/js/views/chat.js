@@ -1044,24 +1044,37 @@ export function initChatView({ onToast } = {}) {
       img.title = `Скачать ${fileName}`;
       img.addEventListener('click', () => handleDownloadAttachment(msg.id, downloadLink));
 
+      const showImageFallback = () => {
+        if (!img.isConnected || img.parentNode !== imageWrap) return;
+        imageWrap.textContent = '';
+        const fallbackEl = document.createElement('div');
+        fallbackEl.className = 'message-image-fallback';
+        fallbackEl.textContent = 'Превью недоступно';
+        imageWrap.appendChild(fallbackEl);
+      };
+
       let refreshedOnce = false;
+      let refreshing = false;
       img.addEventListener('error', async () => {
-        if (refreshedOnce || !state.isActive) return;
-        refreshedOnce = true;
-        const fresh = await refreshMessageUrls(msg.id);
-        if (fresh?.attachment?.preview_url && img.isConnected) {
-          if (fresh.attachment.url) {
-            downloadLink.href = fresh.attachment.url;
-          }
-          img.src = fresh.attachment.preview_url;
+        if (refreshing || !state.isActive) return;
+        if (refreshedOnce) {
+          showImageFallback();
           return;
         }
-        if (img.isConnected) {
-          imageWrap.textContent = '';
-          const fallbackEl = document.createElement('div');
-          fallbackEl.className = 'message-image-fallback';
-          fallbackEl.textContent = 'Превью недоступно';
-          imageWrap.appendChild(fallbackEl);
+        refreshedOnce = true;
+        refreshing = true;
+        try {
+          const fresh = await refreshMessageUrls(msg.id);
+          if (fresh?.attachment?.preview_url && img.isConnected) {
+            if (fresh.attachment.url) {
+              downloadLink.href = fresh.attachment.url;
+            }
+            img.src = fresh.attachment.preview_url;
+            return;
+          }
+          showImageFallback();
+        } finally {
+          refreshing = false;
         }
       });
 
