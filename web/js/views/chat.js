@@ -2702,6 +2702,9 @@ export function initChatView({ onToast } = {}) {
 
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
+      if (document.querySelector('.modal-backdrop.is-open')) {
+        return;
+      }
       if (state.contextMenuMessageId) {
         closeContextMenu();
         return;
