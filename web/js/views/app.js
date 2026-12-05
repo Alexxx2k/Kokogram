@@ -140,7 +140,7 @@ export function initAppView() {
     toastTimer: null,
   };
 
-  const chatView = initChatView();
+  const chatView = initChatView({ onToast: showToast });
 
   /* ==========================================================================
      Helpers

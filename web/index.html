@@ -278,6 +278,13 @@
             </div>
 
             <form id="chat-composer" class="chat-composer" novalidate>
+              <div id="chat-composer-banner" class="chat-composer-banner" aria-live="polite">
+                <div class="chat-composer-banner-content">
+                  <span id="chat-composer-banner-title" class="chat-composer-banner-title"></span>
+                  <span id="chat-composer-banner-preview" class="chat-composer-banner-preview"></span>
+                </div>
+                <button type="button" id="btn-cancel-composer-mode" class="chat-composer-banner-close" aria-label="Отменить">×</button>
+              </div>
               <div id="chat-composer-error" class="chat-composer-error" role="alert" aria-live="polite"></div>
               <div id="chat-format-preview" class="chat-format-preview" aria-live="polite"></div>
 
@@ -313,6 +320,13 @@
                 <button type="submit" id="btn-chat-send" class="btn btn-cyan btn-sm chat-send-btn">ОТПРАВИТЬ</button>
               </div>
             </form>
+
+            <div id="chat-context-menu" class="chat-context-menu" role="menu" aria-label="Действия с сообщением" aria-hidden="true">
+              <button type="button" id="ctx-msg-reply" class="chat-context-item" role="menuitem">↩ Ответить</button>
+              <button type="button" id="ctx-msg-edit" class="chat-context-item is-edit" role="menuitem">✏ Редактировать (&lt; 24ч)</button>
+              <button type="button" id="ctx-msg-delete-me" class="chat-context-item is-delete-me" role="menuitem">🗑 Удалить у себя</button>
+              <button type="button" id="ctx-msg-delete-all" class="chat-context-item is-delete-all" role="menuitem">🔥 Удалить у всех</button>
+            </div>
           </div>
         </div>
       </section>

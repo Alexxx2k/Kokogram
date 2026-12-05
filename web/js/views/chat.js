@@ -22,6 +22,7 @@ import {
   normalizeEntities,
   recalculateEntitiesOnTextChange,
   renderFormattedText,
+  sliceByCodePoints,
   toggleStyle,
   utf16ToCodePointOffset,
 } from '../formatting.js';
@@ -30,6 +31,8 @@ import { formatApiError } from '../utils.js';
 const HISTORY_PAGE_LIMIT = 30;
 const SCROLL_TOP_THRESHOLD_PX = 48;
 const MAX_COMPOSER_HEIGHT_PX = 128;
+const EDIT_WINDOW_MS = 24 * 60 * 60 * 1000;
+const REPLY_PREVIEW_LIMIT = 50;
 
 function computeInsertedCodePointRange(oldText, newText, newCursorOffset) {
   const prevChars = Array.from(typeof oldText === 'string' ? oldText : String(oldText ?? ''));
@@ -118,13 +121,17 @@ function formatMessageFullDateTime(isoString) {
   });
 }
 
-export function initChatView() {
+export function initChatView({ onToast } = {}) {
   const messagesEl = document.getElementById('chat-messages');
   const historyLoaderEl = document.getElementById('chat-history-loader');
   const messagesListEl = document.getElementById('chat-messages-list');
 
-  // Composer & Emoji Panel (Step 2)
+  // Composer, Banner, Emoji & Context Menu (Steps 2-3)
   const composerFormEl = document.getElementById('chat-composer');
+  const composerBannerEl = document.getElementById('chat-composer-banner');
+  const composerBannerTitleEl = document.getElementById('chat-composer-banner-title');
+  const composerBannerPreviewEl = document.getElementById('chat-composer-banner-preview');
+  const btnCancelComposerMode = document.getElementById('btn-cancel-composer-mode');
   const composerErrorEl = document.getElementById('chat-composer-error');
   const formatPreviewEl = document.getElementById('chat-format-preview');
   const charCounterEl = document.getElementById('chat-char-counter');
@@ -135,6 +142,11 @@ export function initChatView() {
   const emojiGridEl = document.getElementById('chat-emoji-grid');
   const inputEl = document.getElementById('chat-input');
   const sendBtnEl = document.getElementById('btn-chat-send');
+  const contextMenuEl = document.getElementById('chat-context-menu');
+  const ctxReplyBtn = document.getElementById('ctx-msg-reply');
+  const ctxEditBtn = document.getElementById('ctx-msg-edit');
+  const ctxDeleteMeBtn = document.getElementById('ctx-msg-delete-me');
+  const ctxDeleteAllBtn = document.getElementById('ctx-msg-delete-all');
 
   const state = {
     isActive: false,
@@ -157,6 +169,10 @@ export function initChatView() {
     pendingStylesCursor: null,
     emojiPanelOpen: false,
     sending: false,
+    replyTo: null,
+    editingMessage: null,
+    contextMenuMessageId: null,
+    highlightTimer: null,
   };
 
   /* ==========================================================================
@@ -184,28 +200,42 @@ export function initChatView() {
   function refreshSenderLabelsInDom(userId) {
     if (!messagesListEl || !userId) return;
     const formatted = formatUsername(userId);
-    const labelNodes = messagesListEl.querySelectorAll('.message-sender[data-sender-user-id]');
+    const labelNodes = messagesListEl.querySelectorAll('[data-sender-user-id]');
     for (const node of labelNodes) {
       if (node.dataset.senderUserId === userId) {
-        node.textContent = formatted;
+        node.textContent = node.classList.contains('message-reply-sender')
+          ? `↩ Ответ на: ${formatted}`
+          : formatted;
       }
+    }
+    if (state.replyTo?.sender_id === userId) {
+      updateComposerBanner();
     }
   }
 
   async function resolveMissingSenders(messages, chatToken, sessEpoch) {
     if (!Array.isArray(messages) || messages.length === 0) return;
     const isGroup = state.activeChat?.type === 'group';
-    if (!isGroup) return;
 
     const missingIds = new Set();
     for (const msg of messages) {
       if (
+        isGroup &&
         msg?.sender_id &&
         msg.sender_id !== state.currentUser?.id &&
         !state.userProfiles.has(msg.sender_id) &&
         !state.pendingUserFetches.has(msg.sender_id)
       ) {
         missingIds.add(msg.sender_id);
+      }
+      const replySenderId = !msg?.reply_to?.deleted ? msg?.reply_to?.sender_id : null;
+      if (
+        replySenderId &&
+        replySenderId !== state.currentUser?.id &&
+        !state.userProfiles.has(replySenderId) &&
+        !state.pendingUserFetches.has(replySenderId)
+      ) {
+        missingIds.add(replySenderId);
       }
     }
 
@@ -260,12 +290,73 @@ export function initChatView() {
     const bubble = document.createElement('article');
     bubble.className = isOwn ? 'message-bubble is-own' : 'message-bubble is-peer';
 
+    const menuTrigger = document.createElement('button');
+    menuTrigger.type = 'button';
+    menuTrigger.className = 'message-menu-trigger';
+    menuTrigger.textContent = '⋮';
+    menuTrigger.title = 'Действия с сообщением';
+    menuTrigger.setAttribute('aria-label', 'Действия с сообщением');
+    menuTrigger.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const rect = menuTrigger.getBoundingClientRect();
+      openContextMenu(msg, rect.right, rect.bottom + 4);
+    });
+    bubble.appendChild(menuTrigger);
+
+    bubble.addEventListener('contextmenu', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      openContextMenu(msg, e.clientX, e.clientY);
+    });
+
     if (isGroup && !isOwn) {
       const senderEl = document.createElement('div');
       senderEl.className = 'message-sender';
       senderEl.dataset.senderUserId = msg.sender_id;
       senderEl.textContent = formatUsername(msg.sender_id);
       bubble.appendChild(senderEl);
+    }
+
+    if (msg.reply_to) {
+      if (msg.reply_to.deleted) {
+        const deletedReplyEl = document.createElement('div');
+        deletedReplyEl.className = 'message-reply is-deleted';
+        deletedReplyEl.textContent = '🚫 Сообщение удалено';
+        bubble.appendChild(deletedReplyEl);
+      } else {
+        const replyEl = document.createElement('div');
+        replyEl.className = 'message-reply';
+        if (msg.reply_to.message_id) {
+          replyEl.setAttribute('role', 'button');
+          replyEl.tabIndex = 0;
+          replyEl.title = 'Перейти к исходному сообщению';
+          const handleJump = () => scrollToMessageById(msg.reply_to.message_id);
+          replyEl.addEventListener('click', handleJump);
+          replyEl.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault();
+              handleJump();
+            }
+          });
+        }
+
+        const replySenderEl = document.createElement('div');
+        replySenderEl.className = 'message-reply-sender';
+        if (msg.reply_to.sender_id) {
+          replySenderEl.dataset.senderUserId = msg.reply_to.sender_id;
+          replySenderEl.textContent = `↩ Ответ на: ${formatUsername(msg.reply_to.sender_id)}`;
+        } else {
+          replySenderEl.textContent = '↩ Ответ на сообщение';
+        }
+
+        const replyTextEl = document.createElement('div');
+        replyTextEl.className = 'message-reply-text';
+        replyTextEl.textContent = msg.reply_to.text_preview || '[Вложение]';
+
+        replyEl.appendChild(replySenderEl);
+        replyEl.appendChild(replyTextEl);
+        bubble.appendChild(replyEl);
+      }
     }
 
     if (typeof msg.text === 'string' && msg.text.length > 0) {
@@ -495,6 +586,245 @@ export function initChatView() {
 
     messagesListEl.appendChild(createMessageRow(msg));
     renderHistoryLoader();
+  }
+
+  function findMessageRow(messageId) {
+    if (!messagesListEl || !messageId) return null;
+    for (const child of messagesListEl.children) {
+      if (child.classList.contains('message-row') && child.dataset.messageId === messageId) {
+        return child;
+      }
+    }
+    return null;
+  }
+
+  function replaceMessageInDom(updatedMsg) {
+    if (!updatedMsg?.id) return;
+    state.messageMap.set(updatedMsg.id, updatedMsg);
+    const idx = state.messages.findIndex((m) => m.id === updatedMsg.id);
+    if (idx >= 0) {
+      state.messages[idx] = updatedMsg;
+    }
+    const existingRow = findMessageRow(updatedMsg.id);
+    if (existingRow) {
+      existingRow.replaceWith(createMessageRow(updatedMsg));
+    }
+  }
+
+  function removeMessageFromDom(messageId) {
+    if (!messageId) return;
+    state.messageMap.delete(messageId);
+    state.messages = state.messages.filter((m) => m.id !== messageId);
+
+    const row = findMessageRow(messageId);
+    if (row) {
+      const prev = row.previousElementSibling;
+      const next = row.nextElementSibling;
+      row.remove();
+      if (
+        prev &&
+        prev.classList.contains('chat-date-divider') &&
+        (!next || next.classList.contains('chat-date-divider'))
+      ) {
+        prev.remove();
+      }
+    }
+
+    if (state.messages.length === 0) {
+      renderInitialFeed();
+    } else {
+      renderHistoryLoader();
+    }
+  }
+
+  function notifyError(message) {
+    if (typeof onToast === 'function') {
+      onToast(message, 'error');
+    } else {
+      setComposerError(message);
+    }
+  }
+
+  function scrollToMessageById(messageId) {
+    const row = findMessageRow(messageId);
+    if (!row) {
+      notifyError('Исходное сообщение выше в истории — прокрутите ленту вверх');
+      return;
+    }
+
+    if (state.highlightTimer) {
+      clearTimeout(state.highlightTimer);
+      state.highlightTimer = null;
+    }
+    if (messagesListEl) {
+      for (const highlighted of messagesListEl.querySelectorAll('.message-row.is-highlighted')) {
+        highlighted.classList.remove('is-highlighted');
+      }
+    }
+
+    row.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    row.classList.add('is-highlighted');
+    state.highlightTimer = setTimeout(() => {
+      row.classList.remove('is-highlighted');
+      state.highlightTimer = null;
+    }, 1600);
+  }
+
+  /* ==========================================================================
+     Context Menu, Reply & Edit Modes
+     ========================================================================== */
+
+  function isWithinEditWindow(msg) {
+    if (!msg?.created_at) return false;
+    const createdMs = Date.parse(msg.created_at);
+    if (Number.isNaN(createdMs)) return false;
+    return Date.now() - createdMs <= EDIT_WINDOW_MS;
+  }
+
+  function buildMessagePreviewText(msg) {
+    if (typeof msg?.text === 'string' && msg.text.trim()) {
+      const singleLine = msg.text.replace(/\s+/g, ' ').trim();
+      return codePointLength(singleLine) > REPLY_PREVIEW_LIMIT
+        ? `${sliceByCodePoints(singleLine, 0, REPLY_PREVIEW_LIMIT)}...`
+        : singleLine;
+    }
+    if (msg?.attachment) {
+      if (msg.attachment.kind === 'gif') return '[GIF]';
+      return msg.attachment.file_name ? `[Файл: ${msg.attachment.file_name}]` : '[Вложение]';
+    }
+    return '';
+  }
+
+  function buildReplyTextPreview(msg) {
+    if (typeof msg?.text !== 'string' || !msg.text) {
+      return null;
+    }
+    return codePointLength(msg.text) > REPLY_PREVIEW_LIMIT
+      ? `${sliceByCodePoints(msg.text, 0, REPLY_PREVIEW_LIMIT)}...`
+      : msg.text;
+  }
+
+  function updateComposerBanner() {
+    if (!composerBannerEl) return;
+
+    if (state.editingMessage) {
+      composerBannerEl.classList.add('is-visible', 'is-edit');
+      if (composerBannerTitleEl) {
+        composerBannerTitleEl.textContent = '✏ Редактирование:';
+      }
+      if (composerBannerPreviewEl) {
+        composerBannerPreviewEl.textContent =
+          buildMessagePreviewText(state.editingMessage) || 'Сообщение';
+      }
+      if (sendBtnEl && !state.sending) {
+        sendBtnEl.textContent = 'СОХРАНИТЬ';
+      }
+      return;
+    }
+
+    if (state.replyTo) {
+      composerBannerEl.classList.remove('is-edit');
+      composerBannerEl.classList.add('is-visible');
+      if (composerBannerTitleEl) {
+        composerBannerTitleEl.textContent = `↩ Ответ на ${formatUsername(state.replyTo.sender_id)}:`;
+      }
+      if (composerBannerPreviewEl) {
+        composerBannerPreviewEl.textContent =
+          buildMessagePreviewText(state.replyTo) || '[Вложение]';
+      }
+      if (sendBtnEl && !state.sending) {
+        sendBtnEl.textContent = 'ОТПРАВИТЬ';
+      }
+      return;
+    }
+
+    composerBannerEl.classList.remove('is-visible', 'is-edit');
+    if (composerBannerTitleEl) composerBannerTitleEl.textContent = '';
+    if (composerBannerPreviewEl) composerBannerPreviewEl.textContent = '';
+    if (sendBtnEl && !state.sending) {
+      sendBtnEl.textContent = 'ОТПРАВИТЬ';
+    }
+  }
+
+  function cancelComposerMode() {
+    if (state.editingMessage) {
+      state.editingMessage = null;
+      resetComposerDraft();
+    } else if (state.replyTo) {
+      state.replyTo = null;
+    }
+    updateComposerBanner();
+  }
+
+  function startReply(msg) {
+    if (!msg?.id) return;
+    if (state.editingMessage) {
+      state.editingMessage = null;
+      resetComposerDraft();
+    }
+    state.replyTo = msg;
+    setComposerError('');
+    updateComposerBanner();
+    inputEl?.focus();
+  }
+
+  function startEdit(msg) {
+    if (!msg?.id) return;
+    state.replyTo = null;
+    state.editingMessage = msg;
+    state.pendingStyles.clear();
+    state.pendingStylesCursor = null;
+
+    const rawText = typeof msg.text === 'string' ? msg.text : '';
+    state.draftText = rawText;
+    state.draftEntities = normalizeEntities(msg.entities || [], rawText);
+
+    if (inputEl) {
+      inputEl.value = rawText;
+      const endUtf16 = inputEl.value.length;
+      inputEl.focus();
+      inputEl.setSelectionRange(endUtf16, endUtf16);
+    }
+
+    setComposerError('');
+    autoResizeInput();
+    updateCharCounter();
+    updateFormatPreview();
+    updateFormatToolbarState();
+    updateComposerBanner();
+  }
+
+  function closeContextMenu() {
+    state.contextMenuMessageId = null;
+    if (contextMenuEl) {
+      contextMenuEl.classList.remove('is-open');
+      contextMenuEl.setAttribute('aria-hidden', 'true');
+    }
+  }
+
+  function openContextMenu(msg, clientX, clientY) {
+    if (!contextMenuEl || !msg?.id) return;
+
+    const isOwn = Boolean(state.currentUser && msg.sender_id === state.currentUser.id);
+    const canEdit = isOwn && isWithinEditWindow(msg);
+
+    state.contextMenuMessageId = msg.id;
+
+    if (ctxReplyBtn) ctxReplyBtn.hidden = false;
+    if (ctxEditBtn) ctxEditBtn.hidden = !canEdit;
+    if (ctxDeleteMeBtn) ctxDeleteMeBtn.hidden = !isOwn;
+    if (ctxDeleteAllBtn) ctxDeleteAllBtn.hidden = !isOwn;
+
+    contextMenuEl.classList.add('is-open');
+    contextMenuEl.setAttribute('aria-hidden', 'false');
+
+    const menuWidth = contextMenuEl.offsetWidth || 220;
+    const menuHeight = contextMenuEl.offsetHeight || 160;
+    const left = Math.max(8, Math.min(clientX, window.innerWidth - menuWidth - 8));
+    const top = Math.max(8, Math.min(clientY, window.innerHeight - menuHeight - 8));
+
+    contextMenuEl.style.left = `${left}px`;
+    contextMenuEl.style.top = `${top}px`;
   }
 
   /* ==========================================================================
@@ -936,6 +1266,82 @@ export function initChatView() {
     }
   }
 
+  async function handleDeleteMessage(msg, scope) {
+    if (!state.isActive || !state.activeChat || !msg?.id) return;
+
+    const chatId = state.activeChat.id;
+    const chatToken = state.chatEpoch;
+    const sessEpoch = state.sessionEpoch;
+
+    try {
+      await api.delete(`/messages/${encodeURIComponent(msg.id)}?scope=${encodeURIComponent(scope)}`);
+
+      if (
+        !state.isActive ||
+        chatToken !== state.chatEpoch ||
+        sessEpoch !== state.sessionEpoch ||
+        state.activeChat?.id !== chatId
+      ) {
+        return;
+      }
+
+      removeMessageFromDom(msg.id);
+
+      if (scope === 'all') {
+        for (const candidate of [...state.messages]) {
+          if (
+            candidate?.reply_to &&
+            !candidate.reply_to.deleted &&
+            candidate.reply_to.message_id === msg.id
+          ) {
+            replaceMessageInDom({ ...candidate, reply_to: { deleted: true } });
+          }
+        }
+      }
+
+      if (state.editingMessage?.id === msg.id) {
+        state.editingMessage = null;
+        resetComposerDraft();
+        updateComposerBanner();
+      }
+      if (state.replyTo?.id === msg.id) {
+        state.replyTo = null;
+        updateComposerBanner();
+      }
+    } catch (err) {
+      if (
+        !state.isActive ||
+        chatToken !== state.chatEpoch ||
+        sessEpoch !== state.sessionEpoch ||
+        state.activeChat?.id !== chatId
+      ) {
+        return;
+      }
+      notifyError(formatApiError(err, 'Не удалось удалить сообщение'));
+    }
+  }
+
+  function mapValidationSendError(err, fallback) {
+    if (err instanceof ApiError) {
+      if (err.code === 'edit_window_expired') {
+        return 'Ошибка (edit_window_expired): Редактировать сообщение можно только в течение 24 часов после отправки';
+      }
+      if (err.code === 'validation_error') {
+        const reasons = (err.details || []).map((d) => d?.reason).filter(Boolean);
+        if (reasons.includes('text_too_long')) {
+          return 'Ошибка (text_too_long): Длина сообщения не должна превышать 2000 символов';
+        }
+        if (reasons.includes('message_empty')) {
+          return 'Ошибка (message_empty): Сообщение не может быть пустым';
+        }
+        if (reasons.includes('out_of_bounds')) {
+          return 'Ошибка (out_of_bounds): Некорректные границы форматирования';
+        }
+      }
+    }
+    return formatApiError(err, fallback);
+  }
+
   async function handleSendSubmit(e) {
     if (e) e.preventDefault();
     if (!state.isActive || !state.activeChat || state.sending) {
@@ -944,8 +1350,10 @@ export function initChatView() {
 
     const text = state.draftText;
     const length = codePointLength(text);
+    const editingTarget = state.editingMessage;
+    const hasEditingAttachment = Boolean(editingTarget?.attachment);
 
-    if (!text.trim()) {
+    if (!text.trim() && !hasEditingAttachment) {
       setComposerError('Ошибка (message_empty): Введите текст сообщения');
       inputEl?.focus();
       return;
@@ -966,29 +1374,68 @@ export function initChatView() {
     setComposerError('');
     if (sendBtnEl) {
       sendBtnEl.disabled = true;
-      sendBtnEl.textContent = 'ОТПРАВКА...';
+      sendBtnEl.textContent = editingTarget ? 'СОХРАНЕНИЕ...' : 'ОТПРАВКА...';
     }
 
     try {
-      const created = await api.post(`/chats/${encodeURIComponent(chatId)}/messages`, {
-        text,
-        entities,
-        reply_to_id: null,
-      });
+      if (editingTarget) {
+        const updated = await api.patch(`/messages/${encodeURIComponent(editingTarget.id)}`, {
+          text: text.length > 0 ? text : null,
+          entities,
+        });
 
-      if (
-        !state.isActive ||
-        chatToken !== state.chatEpoch ||
-        sessEpoch !== state.sessionEpoch ||
-        state.activeChat?.id !== chatId
-      ) {
-        return;
+        if (
+          !state.isActive ||
+          chatToken !== state.chatEpoch ||
+          sessEpoch !== state.sessionEpoch ||
+          state.activeChat?.id !== chatId
+        ) {
+          return;
+        }
+
+        state.editingMessage = null;
+        resetComposerDraft();
+        toggleEmojiPanel(false);
+        updateComposerBanner();
+        replaceMessageInDom(updated);
+
+        const nextPreview = buildReplyTextPreview(updated);
+        for (const candidate of [...state.messages]) {
+          if (
+            candidate?.reply_to &&
+            !candidate.reply_to.deleted &&
+            candidate.reply_to.message_id === updated.id
+          ) {
+            replaceMessageInDom({
+              ...candidate,
+              reply_to: { ...candidate.reply_to, text_preview: nextPreview },
+            });
+          }
+        }
+      } else {
+        const replyToId = state.replyTo ? state.replyTo.id : null;
+        const created = await api.post(`/chats/${encodeURIComponent(chatId)}/messages`, {
+          text,
+          entities,
+          reply_to_id: replyToId,
+        });
+
+        if (
+          !state.isActive ||
+          chatToken !== state.chatEpoch ||
+          sessEpoch !== state.sessionEpoch ||
+          state.activeChat?.id !== chatId
+        ) {
+          return;
+        }
+
+        state.replyTo = null;
+        resetComposerDraft();
+        toggleEmojiPanel(false);
+        updateComposerBanner();
+        appendMessageToDom(created);
+        scrollToBottom();
       }
-
-      resetComposerDraft();
-      toggleEmojiPanel(false);
-      appendMessageToDom(created);
-      scrollToBottom();
     } catch (err) {
       if (
         !state.isActive ||
@@ -999,23 +1446,15 @@ export function initChatView() {
         return;
       }
 
-      let msg = formatApiError(err, 'Не удалось отправить сообщение');
-      if (err instanceof ApiError && err.code === 'validation_error') {
-        const reasons = (err.details || []).map((d) => d?.reason).filter(Boolean);
-        if (reasons.includes('text_too_long')) {
-          msg = 'Ошибка (text_too_long): Длина сообщения не должна превышать 2000 символов';
-        } else if (reasons.includes('message_empty')) {
-          msg = 'Ошибка (message_empty): Сообщение не может быть пустым';
-        } else if (reasons.includes('out_of_bounds')) {
-          msg = 'Ошибка (out_of_bounds): Некорректные границы форматирования';
-        }
-      }
-      setComposerError(msg);
+      const fallback = editingTarget
+        ? 'Не удалось отредактировать сообщение'
+        : 'Не удалось отправить сообщение';
+      setComposerError(mapValidationSendError(err, fallback));
     } finally {
       state.sending = false;
       if (sendBtnEl) {
         sendBtnEl.disabled = false;
-        sendBtnEl.textContent = 'ОТПРАВИТЬ';
+        sendBtnEl.textContent = state.editingMessage ? 'СОХРАНИТЬ' : 'ОТПРАВИТЬ';
       }
     }
   }
@@ -1028,6 +1467,9 @@ export function initChatView() {
 
   if (messagesEl) {
     messagesEl.addEventListener('scroll', () => {
+      if (state.contextMenuMessageId) {
+        closeContextMenu();
+      }
       if (
         messagesEl.scrollTop <= SCROLL_TOP_THRESHOLD_PX &&
         state.nextCursor &&
@@ -1037,6 +1479,45 @@ export function initChatView() {
       ) {
         loadOlderMessages();
       }
+    });
+  }
+
+  if (btnCancelComposerMode) {
+    btnCancelComposerMode.addEventListener('click', () => {
+      cancelComposerMode();
+      inputEl?.focus();
+    });
+  }
+
+  if (ctxReplyBtn) {
+    ctxReplyBtn.addEventListener('click', () => {
+      const msg = state.contextMenuMessageId ? state.messageMap.get(state.contextMenuMessageId) : null;
+      closeContextMenu();
+      if (msg) startReply(msg);
+    });
+  }
+
+  if (ctxEditBtn) {
+    ctxEditBtn.addEventListener('click', () => {
+      const msg = state.contextMenuMessageId ? state.messageMap.get(state.contextMenuMessageId) : null;
+      closeContextMenu();
+      if (msg) startEdit(msg);
+    });
+  }
+
+  if (ctxDeleteMeBtn) {
+    ctxDeleteMeBtn.addEventListener('click', () => {
+      const msg = state.contextMenuMessageId ? state.messageMap.get(state.contextMenuMessageId) : null;
+      closeContextMenu();
+      if (msg) handleDeleteMessage(msg, 'me');
+    });
+  }
+
+  if (ctxDeleteAllBtn) {
+    ctxDeleteAllBtn.addEventListener('click', () => {
+      const msg = state.contextMenuMessageId ? state.messageMap.get(state.contextMenuMessageId) : null;
+      closeContextMenu();
+      if (msg) handleDeleteMessage(msg, 'all');
     });
   }
 
@@ -1094,9 +1575,12 @@ export function initChatView() {
   }
 
   document.addEventListener('click', (e) => {
-    if (!state.emojiPanelOpen) return;
     const target = e.target;
+    if (state.contextMenuMessageId && contextMenuEl && !contextMenuEl.contains(target)) {
+      closeContextMenu();
+    }
     if (
+      state.emojiPanelOpen &&
       emojiPanelEl &&
       !emojiPanelEl.contains(target) &&
       btnEmojiToggle &&
@@ -1107,8 +1591,24 @@ export function initChatView() {
   });
 
   document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && state.emojiPanelOpen) {
-      toggleEmojiPanel(false);
+    if (e.key === 'Escape') {
+      if (state.contextMenuMessageId) {
+        closeContextMenu();
+        return;
+      }
+      if (state.emojiPanelOpen) {
+        toggleEmojiPanel(false);
+        return;
+      }
+      if (state.editingMessage || state.replyTo) {
+        cancelComposerMode();
+      }
+    }
+  });
+
+  window.addEventListener('resize', () => {
+    if (state.contextMenuMessageId) {
+      closeContextMenu();
     }
   });
 
@@ -1134,8 +1634,12 @@ export function initChatView() {
     state.loadingOlder = false;
     state.initialError = null;
     state.olderError = null;
+    state.replyTo = null;
+    state.editingMessage = null;
+    closeContextMenu();
     toggleEmojiPanel(false);
     resetComposerDraft();
+    updateComposerBanner();
     renderInitialFeed();
   }
 
@@ -1154,8 +1658,12 @@ export function initChatView() {
     }
 
     state.activeChat = chat;
+    state.replyTo = null;
+    state.editingMessage = null;
+    closeContextMenu();
     toggleEmojiPanel(false);
     resetComposerDraft();
+    updateComposerBanner();
     loadInitialHistory(chat);
   }
 
