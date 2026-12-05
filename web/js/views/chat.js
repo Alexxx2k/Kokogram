@@ -27,6 +27,7 @@ import {
   insertEmoji,
   normalizeEntities,
   recalculateEntitiesOnTextChange,
+  removeStyle,
   renderFormattedText,
   sliceByCodePoints,
   toggleStyle,
@@ -1543,6 +1544,16 @@ export function initChatView({ onToast } = {}) {
     }
   }
 
+  function applyPendingStylesToRange(text, entities, startOffset, endOffset) {
+    let nextEntities = entities;
+    for (const style of ENTITY_TYPES) {
+      nextEntities = state.pendingStyles.has(style)
+        ? applyStyle(text, nextEntities, startOffset, endOffset, style)
+        : removeStyle(text, nextEntities, startOffset, endOffset, style);
+    }
+    return nextEntities;
+  }
+
   function handleInputChange() {
     if (!inputEl) return;
     const nextText = inputEl.value;
@@ -1556,12 +1567,10 @@ export function initChatView({ onToast } = {}) {
       caretCp,
     );
 
-    if (state.pendingStyles.size > 0) {
+    if (state.pendingStylesCursor !== null) {
       const range = computeInsertedCodePointRange(state.draftText, nextText, caretCp);
       if (range) {
-        for (const style of state.pendingStyles) {
-          nextEntities = applyStyle(nextText, nextEntities, range[0], range[1], style);
-        }
+        nextEntities = applyPendingStylesToRange(nextText, nextEntities, range[0], range[1]);
       }
       state.pendingStylesCursor = caretCp;
     }
@@ -1640,11 +1649,14 @@ export function initChatView({ onToast } = {}) {
     }
 
     let nextEntities = res.entities;
-    if (state.pendingStyles.size > 0 && state.pendingStylesCursor === startCp) {
+    if (state.pendingStylesCursor !== null && state.pendingStylesCursor === startCp) {
       const insertedLen = codePointLength(emoji);
-      for (const style of state.pendingStyles) {
-        nextEntities = applyStyle(res.text, nextEntities, startCp, startCp + insertedLen, style);
-      }
+      nextEntities = applyPendingStylesToRange(
+        res.text,
+        nextEntities,
+        startCp,
+        startCp + insertedLen,
+      );
       state.pendingStylesCursor = res.cursorOffset;
     } else {
       state.pendingStyles.clear();
