@@ -268,6 +268,51 @@
               <div id="chat-history-loader" class="chat-history-loader"></div>
               <div id="chat-messages-list" class="chat-messages-list"></div>
             </div>
+
+            <div id="chat-emoji-panel" class="chat-popup-panel chat-emoji-panel" role="dialog" aria-label="Панель эмодзи" aria-hidden="true">
+              <div class="chat-popup-header">
+                <span class="chat-popup-title">ПАНЕЛЬ ЭМОДЗИ</span>
+                <button type="button" id="btn-close-emoji-panel" class="chat-popup-close" aria-label="Закрыть панель эмодзи">×</button>
+              </div>
+              <div id="chat-emoji-grid" class="chat-emoji-grid"></div>
+            </div>
+
+            <form id="chat-composer" class="chat-composer" novalidate>
+              <div id="chat-composer-error" class="chat-composer-error" role="alert" aria-live="polite"></div>
+              <div id="chat-format-preview" class="chat-format-preview" aria-live="polite"></div>
+
+              <div class="chat-composer-toolbar">
+                <div class="chat-format-buttons" role="group" aria-label="Форматирование текста">
+                  <button type="button" id="btn-format-bold" class="chat-format-btn" data-style="bold" title="Жирный" aria-pressed="false">
+                    <strong>B</strong>
+                  </button>
+                  <button type="button" id="btn-format-italic" class="chat-format-btn" data-style="italic" title="Курсив" aria-pressed="false">
+                    <em>I</em>
+                  </button>
+                  <button type="button" id="btn-format-strike" class="chat-format-btn" data-style="strike" title="Зачёркнутый" aria-pressed="false">
+                    <s>S</s>
+                  </button>
+                </div>
+                <span id="chat-char-counter" class="char-counter">Длина: 0 / 2000 симв.</span>
+              </div>
+
+              <div class="chat-composer-row">
+                <div class="chat-composer-tools">
+                  <button type="button" id="btn-chat-emoji" class="chat-tool-btn" title="Эмодзи" aria-expanded="false" aria-controls="chat-emoji-panel">
+                    <span class="chat-tool-icon" aria-hidden="true">😀</span>
+                    <span class="chat-tool-label">ЭМОДЗИ</span>
+                  </button>
+                </div>
+                <textarea
+                  id="chat-input"
+                  class="form-input chat-input"
+                  rows="1"
+                  placeholder="Введите сообщение..."
+                  aria-label="Текст сообщения"
+                ></textarea>
+                <button type="submit" id="btn-chat-send" class="btn btn-cyan btn-sm chat-send-btn">ОТПРАВИТЬ</button>
+              </div>
+            </form>
           </div>
         </div>
       </section>

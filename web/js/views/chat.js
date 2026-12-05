@@ -1,19 +1,67 @@
 /**
- * Kokogram Chat Window Controller (HLD §1.5, §4.2, §4.3, §6; FS F_Chat_4–5, 9, 22–23; F_Group_24)
+ * Kokogram Chat Window Controller (HLD §1.5, §4.2, §4.3, §6; FS F_Chat_2–5, 9, 13–16, 19, 22–23; F_Group_24)
  *
  * Manages:
  *  - Message history loading (GET /chats/{chat_id}/messages?limit=30), newest->oldest reversed to oldest->newest.
  *  - Cursor pagination on scroll up (before=<next_cursor>) with scroll position preservation.
  *  - Group member username resolution (GET /chats/{chat_id}/members + GET /users/{user_id} fallback).
  *  - Marking chat as read (POST /chats/{chat_id}/read) and rendering ✓ / ✓✓ delivery/read statuses.
+ *  - Message composer: 2000 code-point counter, B/I/S formatting toolbar, emoji panel & text sending.
  */
 
-import { api } from '../api.js';
-import { renderFormattedText } from '../formatting.js';
+import { ApiError, api } from '../api.js';
+import {
+  EMOJI_LIST,
+  ENTITY_TYPES,
+  MAX_MESSAGE_LENGTH,
+  applyStyle,
+  applyTextEdit,
+  codePointLength,
+  codePointToUtf16Offset,
+  insertEmoji,
+  normalizeEntities,
+  recalculateEntitiesOnTextChange,
+  renderFormattedText,
+  toggleStyle,
+  utf16ToCodePointOffset,
+} from '../formatting.js';
 import { formatApiError } from '../utils.js';
 
 const HISTORY_PAGE_LIMIT = 30;
 const SCROLL_TOP_THRESHOLD_PX = 48;
+const MAX_COMPOSER_HEIGHT_PX = 128;
+
+function computeInsertedCodePointRange(oldText, newText, newCursorOffset) {
+  const prevChars = Array.from(typeof oldText === 'string' ? oldText : String(oldText ?? ''));
+  const nextChars = Array.from(typeof newText === 'string' ? newText : String(newText ?? ''));
+
+  let prefix = 0;
+  const minLen = Math.min(prevChars.length, nextChars.length);
+  const cursor = Number.isFinite(newCursorOffset)
+    ? Math.max(0, Math.min(Math.trunc(newCursorOffset), nextChars.length))
+    : null;
+  const insertedDelta = Math.max(0, nextChars.length - prevChars.length);
+  const maxPrefix =
+    cursor !== null ? Math.max(0, Math.min(cursor - insertedDelta, minLen)) : minLen;
+
+  while (prefix < maxPrefix && prevChars[prefix] === nextChars[prefix]) {
+    prefix += 1;
+  }
+
+  const minNextEnd = cursor !== null ? Math.max(prefix, cursor) : prefix;
+  let prevEnd = prevChars.length;
+  let nextEnd = nextChars.length;
+  while (
+    prevEnd > prefix &&
+    nextEnd > minNextEnd &&
+    prevChars[prevEnd - 1] === nextChars[nextEnd - 1]
+  ) {
+    prevEnd -= 1;
+    nextEnd -= 1;
+  }
+
+  return nextEnd > prefix ? [prefix, nextEnd] : null;
+}
 
 function getLocalDateKey(isoString) {
   if (!isoString) return '';
@@ -75,6 +123,19 @@ export function initChatView() {
   const historyLoaderEl = document.getElementById('chat-history-loader');
   const messagesListEl = document.getElementById('chat-messages-list');
 
+  // Composer & Emoji Panel (Step 2)
+  const composerFormEl = document.getElementById('chat-composer');
+  const composerErrorEl = document.getElementById('chat-composer-error');
+  const formatPreviewEl = document.getElementById('chat-format-preview');
+  const charCounterEl = document.getElementById('chat-char-counter');
+  const formatButtons = Array.from(document.querySelectorAll('.chat-format-btn[data-style]'));
+  const btnEmojiToggle = document.getElementById('btn-chat-emoji');
+  const emojiPanelEl = document.getElementById('chat-emoji-panel');
+  const btnCloseEmojiPanel = document.getElementById('btn-close-emoji-panel');
+  const emojiGridEl = document.getElementById('chat-emoji-grid');
+  const inputEl = document.getElementById('chat-input');
+  const sendBtnEl = document.getElementById('btn-chat-send');
+
   const state = {
     isActive: false,
     sessionEpoch: 0,
@@ -90,6 +151,12 @@ export function initChatView() {
     olderError: null,
     userProfiles: new Map(),
     pendingUserFetches: new Set(),
+    draftText: '',
+    draftEntities: [],
+    pendingStyles: new Set(),
+    pendingStylesCursor: null,
+    emojiPanelOpen: false,
+    sending: false,
   };
 
   /* ==========================================================================
@@ -406,6 +473,302 @@ export function initChatView() {
     messagesEl.scrollTop = messagesEl.scrollHeight;
   }
 
+  function appendMessageToDom(msg) {
+    if (!messagesListEl || !msg?.id || state.messageMap.has(msg.id)) {
+      return;
+    }
+
+    const wasEmpty = state.messages.length === 0;
+    state.messageMap.set(msg.id, msg);
+    state.messages.push(msg);
+
+    if (wasEmpty) {
+      messagesListEl.textContent = '';
+    }
+
+    const lastRow = messagesListEl.lastElementChild;
+    const prevDateKey = lastRow?.dataset?.dateKey || '';
+    const msgDateKey = getLocalDateKey(msg.created_at);
+    if (msgDateKey && msgDateKey !== prevDateKey) {
+      messagesListEl.appendChild(createDateDivider(msg.created_at));
+    }
+
+    messagesListEl.appendChild(createMessageRow(msg));
+    renderHistoryLoader();
+  }
+
+  /* ==========================================================================
+     Composer, Formatting (B/I/S) & Emoji Panel
+     ========================================================================== */
+
+  function setComposerError(message) {
+    if (!composerErrorEl) return;
+    if (!message) {
+      composerErrorEl.textContent = '';
+      composerErrorEl.classList.remove('is-visible');
+      return;
+    }
+    composerErrorEl.textContent = message;
+    composerErrorEl.classList.add('is-visible');
+  }
+
+  function autoResizeInput() {
+    if (!inputEl) return;
+    if (!inputEl.value) {
+      inputEl.style.height = '';
+      return;
+    }
+    inputEl.style.height = 'auto';
+    inputEl.style.height = `${Math.min(inputEl.scrollHeight, MAX_COMPOSER_HEIGHT_PX)}px`;
+  }
+
+  function updateCharCounter() {
+    if (!charCounterEl) return;
+    const len = codePointLength(state.draftText);
+    charCounterEl.textContent = `Длина: ${len} / ${MAX_MESSAGE_LENGTH} симв.`;
+    charCounterEl.classList.toggle('is-limit', len === MAX_MESSAGE_LENGTH);
+    charCounterEl.classList.toggle('is-over', len > MAX_MESSAGE_LENGTH);
+  }
+
+  function updateFormatPreview() {
+    if (!formatPreviewEl) return;
+    const normalized = normalizeEntities(state.draftEntities, state.draftText);
+    formatPreviewEl.textContent = '';
+
+    if (!state.draftText || normalized.length === 0) {
+      formatPreviewEl.classList.remove('is-visible');
+      return;
+    }
+
+    const label = document.createElement('span');
+    label.className = 'chat-format-preview-label';
+    label.textContent = 'Формат:';
+    formatPreviewEl.appendChild(label);
+    formatPreviewEl.appendChild(renderFormattedText(state.draftText, normalized));
+    formatPreviewEl.classList.add('is-visible');
+  }
+
+  function isStyleActiveAtSelection(style) {
+    if (!inputEl) return false;
+    const startUtf16 = inputEl.selectionStart ?? 0;
+    const endUtf16 = inputEl.selectionEnd ?? 0;
+    const startCp = utf16ToCodePointOffset(state.draftText, startUtf16);
+    const endCp = utf16ToCodePointOffset(state.draftText, endUtf16);
+
+    if (endCp > startCp) {
+      return state.draftEntities.some(
+        (entity) =>
+          entity.type === style &&
+          entity.offset <= startCp &&
+          entity.offset + entity.length >= endCp,
+      );
+    }
+
+    if (state.pendingStylesCursor === startCp) {
+      return state.pendingStyles.has(style);
+    }
+
+    return state.draftEntities.some(
+      (entity) =>
+        entity.type === style &&
+        entity.offset < startCp &&
+        entity.offset + entity.length >= startCp,
+    );
+  }
+
+  function updateFormatToolbarState() {
+    for (const btn of formatButtons) {
+      const style = btn.dataset.style;
+      const active = Boolean(style && isStyleActiveAtSelection(style));
+      btn.classList.toggle('is-active', active);
+      btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+    }
+  }
+
+  function syncPendingStylesWithCaret() {
+    if (!inputEl) return;
+    const startUtf16 = inputEl.selectionStart ?? 0;
+    const endUtf16 = inputEl.selectionEnd ?? 0;
+    const startCp = utf16ToCodePointOffset(state.draftText, startUtf16);
+    const endCp = utf16ToCodePointOffset(state.draftText, endUtf16);
+
+    if (startCp !== endCp || state.pendingStylesCursor !== startCp) {
+      state.pendingStyles.clear();
+      state.pendingStylesCursor = null;
+    }
+    updateFormatToolbarState();
+  }
+
+  function resetComposerDraft() {
+    state.draftText = '';
+    state.draftEntities = [];
+    state.pendingStyles.clear();
+    state.pendingStylesCursor = null;
+    if (inputEl) {
+      inputEl.value = '';
+    }
+    setComposerError('');
+    autoResizeInput();
+    updateCharCounter();
+    updateFormatPreview();
+    updateFormatToolbarState();
+  }
+
+  function toggleEmojiPanel(forceOpen) {
+    const next = typeof forceOpen === 'boolean' ? forceOpen : !state.emojiPanelOpen;
+    state.emojiPanelOpen = next;
+    if (emojiPanelEl) {
+      emojiPanelEl.classList.toggle('is-open', next);
+      emojiPanelEl.setAttribute('aria-hidden', next ? 'false' : 'true');
+    }
+    if (btnEmojiToggle) {
+      btnEmojiToggle.classList.toggle('is-active', next);
+      btnEmojiToggle.setAttribute('aria-expanded', next ? 'true' : 'false');
+    }
+  }
+
+  function renderEmojiGrid() {
+    if (!emojiGridEl) return;
+    emojiGridEl.textContent = '';
+
+    for (const emoji of EMOJI_LIST) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'chat-emoji-btn';
+      btn.textContent = emoji;
+      btn.title = emoji;
+      btn.setAttribute('aria-label', `Вставить эмодзи ${emoji}`);
+      btn.addEventListener('mousedown', (e) => {
+        e.preventDefault();
+      });
+      btn.addEventListener('click', () => handleEmojiPick(emoji));
+      emojiGridEl.appendChild(btn);
+    }
+  }
+
+  function handleInputChange() {
+    if (!inputEl) return;
+    const nextText = inputEl.value;
+    const caretUtf16 = inputEl.selectionStart ?? nextText.length;
+    const caretCp = utf16ToCodePointOffset(nextText, caretUtf16);
+
+    let nextEntities = recalculateEntitiesOnTextChange(
+      state.draftText,
+      nextText,
+      state.draftEntities,
+      caretCp,
+    );
+
+    if (state.pendingStyles.size > 0) {
+      const range = computeInsertedCodePointRange(state.draftText, nextText, caretCp);
+      if (range) {
+        for (const style of state.pendingStyles) {
+          nextEntities = applyStyle(nextText, nextEntities, range[0], range[1], style);
+        }
+      }
+      state.pendingStylesCursor = caretCp;
+    }
+
+    state.draftText = nextText;
+    state.draftEntities = nextEntities;
+    setComposerError('');
+    autoResizeInput();
+    updateCharCounter();
+    updateFormatPreview();
+    updateFormatToolbarState();
+  }
+
+  function handleToggleStyle(style) {
+    if (!inputEl || !state.activeChat || !ENTITY_TYPES.includes(style)) {
+      return;
+    }
+
+    const startUtf16 = inputEl.selectionStart ?? 0;
+    const endUtf16 = inputEl.selectionEnd ?? 0;
+    const startCp = utf16ToCodePointOffset(state.draftText, startUtf16);
+    const endCp = utf16ToCodePointOffset(state.draftText, endUtf16);
+
+    if (endCp > startCp) {
+      state.pendingStyles.clear();
+      state.pendingStylesCursor = null;
+      state.draftEntities = toggleStyle(state.draftText, state.draftEntities, startCp, endCp, style);
+      inputEl.focus();
+      inputEl.setSelectionRange(startUtf16, endUtf16);
+    } else {
+      if (state.pendingStylesCursor !== startCp) {
+        state.pendingStyles.clear();
+        for (const existingStyle of ENTITY_TYPES) {
+          const covered = state.draftEntities.some(
+            (entity) =>
+              entity.type === existingStyle &&
+              entity.offset < startCp &&
+              entity.offset + entity.length >= startCp,
+          );
+          if (covered) {
+            state.pendingStyles.add(existingStyle);
+          }
+        }
+        state.pendingStylesCursor = startCp;
+      }
+
+      if (state.pendingStyles.has(style)) {
+        state.pendingStyles.delete(style);
+      } else {
+        state.pendingStyles.add(style);
+      }
+      inputEl.focus();
+    }
+
+    updateFormatPreview();
+    updateFormatToolbarState();
+  }
+
+  function handleEmojiPick(emoji) {
+    if (!inputEl || !state.activeChat) return;
+
+    const startUtf16 = inputEl.selectionStart ?? state.draftText.length;
+    const endUtf16 = inputEl.selectionEnd ?? state.draftText.length;
+    const startCp = utf16ToCodePointOffset(state.draftText, startUtf16);
+    const endCp = utf16ToCodePointOffset(state.draftText, endUtf16);
+
+    const res =
+      startCp === endCp
+        ? insertEmoji(state.draftText, state.draftEntities, startCp, emoji)
+        : applyTextEdit(state.draftText, state.draftEntities, startCp, endCp, emoji);
+
+    if (codePointLength(res.text) > MAX_MESSAGE_LENGTH) {
+      setComposerError('Ошибка (text_too_long): Длина сообщения не должна превышать 2000 символов');
+      inputEl.focus();
+      return;
+    }
+
+    let nextEntities = res.entities;
+    if (state.pendingStyles.size > 0 && state.pendingStylesCursor === startCp) {
+      const insertedLen = codePointLength(emoji);
+      for (const style of state.pendingStyles) {
+        nextEntities = applyStyle(res.text, nextEntities, startCp, startCp + insertedLen, style);
+      }
+      state.pendingStylesCursor = res.cursorOffset;
+    } else {
+      state.pendingStyles.clear();
+      state.pendingStylesCursor = null;
+    }
+
+    state.draftText = res.text;
+    state.draftEntities = nextEntities;
+    inputEl.value = res.text;
+
+    const nextUtf16 = codePointToUtf16Offset(res.text, res.cursorOffset);
+    inputEl.focus();
+    inputEl.setSelectionRange(nextUtf16, nextUtf16);
+
+    setComposerError('');
+    autoResizeInput();
+    updateCharCounter();
+    updateFormatPreview();
+    updateFormatToolbarState();
+  }
+
   /* ==========================================================================
      API Operations
      ========================================================================== */
@@ -573,9 +936,95 @@ export function initChatView() {
     }
   }
 
+  async function handleSendSubmit(e) {
+    if (e) e.preventDefault();
+    if (!state.isActive || !state.activeChat || state.sending) {
+      return;
+    }
+
+    const text = state.draftText;
+    const length = codePointLength(text);
+
+    if (!text.trim()) {
+      setComposerError('Ошибка (message_empty): Введите текст сообщения');
+      inputEl?.focus();
+      return;
+    }
+
+    if (length > MAX_MESSAGE_LENGTH) {
+      setComposerError('Ошибка (text_too_long): Длина сообщения не должна превышать 2000 символов');
+      inputEl?.focus();
+      return;
+    }
+
+    const chatId = state.activeChat.id;
+    const chatToken = state.chatEpoch;
+    const sessEpoch = state.sessionEpoch;
+    const entities = normalizeEntities(state.draftEntities, text);
+
+    state.sending = true;
+    setComposerError('');
+    if (sendBtnEl) {
+      sendBtnEl.disabled = true;
+      sendBtnEl.textContent = 'ОТПРАВКА...';
+    }
+
+    try {
+      const created = await api.post(`/chats/${encodeURIComponent(chatId)}/messages`, {
+        text,
+        entities,
+        reply_to_id: null,
+      });
+
+      if (
+        !state.isActive ||
+        chatToken !== state.chatEpoch ||
+        sessEpoch !== state.sessionEpoch ||
+        state.activeChat?.id !== chatId
+      ) {
+        return;
+      }
+
+      resetComposerDraft();
+      toggleEmojiPanel(false);
+      appendMessageToDom(created);
+      scrollToBottom();
+    } catch (err) {
+      if (
+        !state.isActive ||
+        chatToken !== state.chatEpoch ||
+        sessEpoch !== state.sessionEpoch ||
+        state.activeChat?.id !== chatId
+      ) {
+        return;
+      }
+
+      let msg = formatApiError(err, 'Не удалось отправить сообщение');
+      if (err instanceof ApiError && err.code === 'validation_error') {
+        const reasons = (err.details || []).map((d) => d?.reason).filter(Boolean);
+        if (reasons.includes('text_too_long')) {
+          msg = 'Ошибка (text_too_long): Длина сообщения не должна превышать 2000 символов';
+        } else if (reasons.includes('message_empty')) {
+          msg = 'Ошибка (message_empty): Сообщение не может быть пустым';
+        } else if (reasons.includes('out_of_bounds')) {
+          msg = 'Ошибка (out_of_bounds): Некорректные границы форматирования';
+        }
+      }
+      setComposerError(msg);
+    } finally {
+      state.sending = false;
+      if (sendBtnEl) {
+        sendBtnEl.disabled = false;
+        sendBtnEl.textContent = 'ОТПРАВИТЬ';
+      }
+    }
+  }
+
   /* ==========================================================================
      Event Listeners
      ========================================================================== */
+
+  renderEmojiGrid();
 
   if (messagesEl) {
     messagesEl.addEventListener('scroll', () => {
@@ -590,6 +1039,78 @@ export function initChatView() {
       }
     });
   }
+
+  if (composerFormEl) {
+    composerFormEl.addEventListener('submit', handleSendSubmit);
+  }
+
+  if (inputEl) {
+    inputEl.addEventListener('input', handleInputChange);
+    inputEl.addEventListener('click', syncPendingStylesWithCaret);
+    inputEl.addEventListener('select', syncPendingStylesWithCaret);
+    inputEl.addEventListener('keyup', (e) => {
+      if (
+        e.key.startsWith('Arrow') ||
+        e.key === 'Home' ||
+        e.key === 'End' ||
+        e.key === 'PageUp' ||
+        e.key === 'PageDown'
+      ) {
+        syncPendingStylesWithCaret();
+      }
+    });
+    inputEl.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && !e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey && !e.isComposing) {
+        e.preventDefault();
+        handleSendSubmit();
+      }
+    });
+  }
+
+  for (const btn of formatButtons) {
+    btn.addEventListener('mousedown', (e) => {
+      e.preventDefault();
+    });
+    btn.addEventListener('click', () => {
+      if (btn.dataset.style) {
+        handleToggleStyle(btn.dataset.style);
+      }
+    });
+  }
+
+  if (btnEmojiToggle) {
+    btnEmojiToggle.addEventListener('mousedown', (e) => {
+      e.preventDefault();
+    });
+    btnEmojiToggle.addEventListener('click', () => {
+      toggleEmojiPanel();
+    });
+  }
+
+  if (btnCloseEmojiPanel) {
+    btnCloseEmojiPanel.addEventListener('click', () => {
+      toggleEmojiPanel(false);
+    });
+  }
+
+  document.addEventListener('click', (e) => {
+    if (!state.emojiPanelOpen) return;
+    const target = e.target;
+    if (
+      emojiPanelEl &&
+      !emojiPanelEl.contains(target) &&
+      btnEmojiToggle &&
+      !btnEmojiToggle.contains(target)
+    ) {
+      toggleEmojiPanel(false);
+    }
+  });
+
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && state.emojiPanelOpen) {
+      toggleEmojiPanel(false);
+    }
+  });
 
   /* ==========================================================================
      Public API
@@ -613,6 +1134,8 @@ export function initChatView() {
     state.loadingOlder = false;
     state.initialError = null;
     state.olderError = null;
+    toggleEmojiPanel(false);
+    resetComposerDraft();
     renderInitialFeed();
   }
 
@@ -631,6 +1154,8 @@ export function initChatView() {
     }
 
     state.activeChat = chat;
+    toggleEmojiPanel(false);
+    resetComposerDraft();
     loadInitialHistory(chat);
   }
 
