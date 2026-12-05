@@ -5,7 +5,7 @@ from fastapi import APIRouter, Depends, status
 from kokogram_shared import UrlSigner
 
 from users.app.api.dependencies import get_block_service, get_current_user, get_url_signer
-from users.app.api.schemas import UserResponse, UsersResponse
+from users.app.api.schemas import BlockCheckResponse, UserResponse, UsersResponse
 from users.app.models import User
 from users.app.services.blocks import BlockService
 
@@ -22,6 +22,15 @@ async def list_blocks(
     return UsersResponse(
         items=[UserResponse.from_user(blocked, signer) for blocked in blocked_users]
     )
+
+
+@router.get("/status/{user_id}", response_model=BlockCheckResponse)
+async def get_block_status(
+    user_id: UUID,
+    user: Annotated[User, Depends(get_current_user)],
+    service: Annotated[BlockService, Depends(get_block_service)],
+) -> BlockCheckResponse:
+    return BlockCheckResponse(blocked=await service.get_block_status(user.id, user_id))
 
 
 @router.put("/{user_id}", status_code=status.HTTP_204_NO_CONTENT)
