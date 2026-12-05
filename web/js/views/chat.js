@@ -226,6 +226,7 @@ export function initChatView({ onToast } = {}) {
     lastBlockCheckAt: 0,
     wsUnsubscribers: [],
     pendingCreatedQueue: [],
+    pendingEditedMap: new Map(),
     pendingDeletedIds: new Set(),
     pendingReadAtMs: null,
   };
@@ -1705,6 +1706,7 @@ export function initChatView({ onToast } = {}) {
     state.messages = [];
     state.messageMap.clear();
     state.pendingCreatedQueue = [];
+    state.pendingEditedMap.clear();
     state.pendingDeletedIds.clear();
     state.pendingReadAtMs = null;
     state.nextCursor = null;
@@ -1755,6 +1757,10 @@ export function initChatView({ onToast } = {}) {
     state.loadingInitial = false;
 
     if (historyResult.status === 'rejected') {
+      state.pendingCreatedQueue = [];
+      state.pendingEditedMap.clear();
+      state.pendingDeletedIds.clear();
+      state.pendingReadAtMs = null;
       state.initialError = formatApiError(
         historyResult.reason,
         'Не удалось загрузить историю сообщений',
@@ -1791,6 +1797,35 @@ export function initChatView({ onToast } = {}) {
       }
     }
 
+    for (const [editedId, editedMsg] of state.pendingEditedMap.entries()) {
+      if (state.pendingDeletedIds.has(editedId)) continue;
+      const existing = state.messageMap.get(editedId);
+      if (existing) {
+        const merged = mergeEditedMessagePreservingRead(existing, editedMsg);
+        state.messageMap.set(editedId, merged);
+        const idx = state.messages.findIndex((m) => m.id === editedId);
+        if (idx >= 0) {
+          state.messages[idx] = merged;
+        }
+      }
+      const nextPreview = buildReplyTextPreview(editedMsg);
+      for (let i = 0; i < state.messages.length; i += 1) {
+        const candidate = state.messages[i];
+        if (
+          candidate?.reply_to &&
+          !candidate.reply_to.deleted &&
+          candidate.reply_to.message_id === editedId
+        ) {
+          const updatedCandidate = {
+            ...candidate,
+            reply_to: { ...candidate.reply_to, text_preview: nextPreview },
+          };
+          state.messages[i] = updatedCandidate;
+          state.messageMap.set(updatedCandidate.id, updatedCandidate);
+        }
+      }
+    }
+
     if (state.pendingReadAtMs !== null && state.currentUser) {
       for (const msg of state.messages) {
         if (msg.sender_id === state.currentUser.id && msg.status !== 'read') {
@@ -1803,6 +1838,7 @@ export function initChatView({ onToast } = {}) {
     }
 
     state.pendingCreatedQueue = [];
+    state.pendingEditedMap.clear();
     state.pendingDeletedIds.clear();
     state.pendingReadAtMs = null;
     state.nextCursor = payload.next_cursor || null;
@@ -2355,10 +2391,25 @@ export function initChatView({ onToast } = {}) {
     }
   }
 
+  function mergeEditedMessagePreservingRead(existing, updated) {
+    if (!existing || existing.status !== 'read' || updated.status === 'read') {
+      return updated;
+    }
+    return { ...updated, status: 'read' };
+  }
+
   function handleWsMessageEdited(payload) {
     if (!state.isActive || !state.activeChat) return;
     const msg = payload?.message;
     if (!msg || typeof msg.id !== 'string' || msg.chat_id !== state.activeChat.id) {
+      return;
+    }
+
+    if (state.loadingInitial) {
+      if (!state.pendingDeletedIds.has(msg.id)) {
+        const prevQueued = state.pendingEditedMap.get(msg.id);
+        state.pendingEditedMap.set(msg.id, mergeEditedMessagePreservingRead(prevQueued, msg));
+      }
       return;
     }
 
@@ -2367,10 +2418,7 @@ export function initChatView({ onToast } = {}) {
       return;
     }
 
-    const merged =
-      existing.status === 'read' && msg.status !== 'read'
-        ? { ...msg, status: 'read' }
-        : msg;
+    const merged = mergeEditedMessagePreservingRead(existing, msg);
 
     replaceMessageInDom(merged);
     updateReplyQuotesForEditedMessage(merged);
@@ -2396,6 +2444,7 @@ export function initChatView({ onToast } = {}) {
     if (state.loadingInitial) {
       state.pendingDeletedIds.add(messageId);
       state.pendingCreatedQueue = state.pendingCreatedQueue.filter((item) => item?.id !== messageId);
+      state.pendingEditedMap.delete(messageId);
       return;
     }
 
@@ -2736,6 +2785,7 @@ export function initChatView({ onToast } = {}) {
     state.messages = [];
     state.messageMap.clear();
     state.pendingCreatedQueue = [];
+    state.pendingEditedMap.clear();
     state.pendingDeletedIds.clear();
     state.pendingReadAtMs = null;
     state.pendingBlockCheckKey = null;
