@@ -106,9 +106,12 @@ services:
     image: kokogram-gif
     build: { <<: *service-build, args: { SERVICE: gif } }
     environment:
-      GIPHY_BASE_URL: http://giphy-stub:8080
+      GIPHY_API_KEY: ${GIPHY_API_KEY:-}
+      GIPHY_BASE_URL: ${GIPHY_BASE_URL:-}
+      GIPHY_FALLBACK_BASE_URL: http://giphy-stub:8080
+      GIPHY_TIMEOUT: ${GIPHY_TIMEOUT:-3.0}
       REDIS_URL: redis://redis:6379/0
-      ALLOW_INSECURE_STUB_URLS: "true"
+      ALLOW_INSECURE_STUB_URLS: ${ALLOW_INSECURE_STUB_URLS:-}
     depends_on:
       redis:
         condition: service_healthy
@@ -198,10 +201,11 @@ services:
       - "5672:5672"
       - "15672:15672"
     healthcheck:
-      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
-      interval: 10s
-      timeout: 5s
-      retries: 10
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "check_port_connectivity"]
+      interval: 5s
+      timeout: 10s
+      retries: 15
+      start_period: 10s
 
   seaweedfs:
     image: chrislusf/seaweedfs

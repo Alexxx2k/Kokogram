@@ -2,7 +2,7 @@ from typing import AsyncGenerator
 
 import httpx
 import redis.asyncio as aioredis
-from fastapi import Depends
+from fastapi import Depends, Request
 
 from gif.app.adapters.cache_redis import RedisGifCache
 from gif.app.adapters.cdn_http import CdnHttpClient
@@ -12,14 +12,22 @@ from gif.app.services.check import CheckService
 from gif.app.services.search import SearchService
 
 
-async def get_giphy_client() -> AsyncGenerator[GiphyHttpClient, None]:
+async def get_giphy_client(request: Request) -> AsyncGenerator[GiphyHttpClient, None]:
+    existing_client = getattr(request.app.state, "giphy_http", None)
+    if existing_client is not None:
+        yield GiphyHttpClient(existing_client, api_key=settings.GIPHY_API_KEY)
+        return
     async with httpx.AsyncClient(
-        base_url=settings.GIPHY_BASE_URL, timeout=settings.GIPHY_TIMEOUT
+        base_url=settings.effective_giphy_base_url, timeout=settings.GIPHY_TIMEOUT
     ) as client:
-        yield GiphyHttpClient(client)
+        yield GiphyHttpClient(client, api_key=settings.GIPHY_API_KEY)
 
 
-async def get_cdn_client() -> AsyncGenerator[CdnHttpClient, None]:
+async def get_cdn_client(request: Request) -> AsyncGenerator[CdnHttpClient, None]:
+    existing_client = getattr(request.app.state, "cdn_http", None)
+    if existing_client is not None:
+        yield CdnHttpClient(existing_client)
+        return
     async with httpx.AsyncClient(timeout=settings.GIPHY_TIMEOUT) as client:
         yield CdnHttpClient(client)
 
@@ -41,4 +49,8 @@ async def get_search_service(
 async def get_check_service(
     cdn=Depends(get_cdn_client), cache=Depends(get_redis_cache)
 ) -> CheckService:
-    return CheckService(cdn=cdn, cache=cache, allow_insecure_urls=settings.ALLOW_INSECURE_STUB_URLS)
+    return CheckService(
+        cdn=cdn,
+        cache=cache,
+        allow_insecure_urls=settings.effective_allow_insecure_urls,
+    )

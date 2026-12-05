@@ -10,6 +10,7 @@
   <link rel="stylesheet" href="css/auth.css">
   <link rel="stylesheet" href="css/app.css">
   <link rel="stylesheet" href="css/chat.css">
+  <link rel="stylesheet" href="css/group.css">
 </head>
 <body>
 
@@ -260,42 +261,45 @@
             </div>
             <div class="chat-header-actions">
               <button type="button" id="btn-chat-header-profile" class="btn btn-cyan btn-sm">Профиль</button>
+              <button type="button" id="btn-chat-header-group" class="btn btn-pink btn-sm" hidden>Управление группой</button>
             </div>
           </header>
 
           <div id="chat-view" class="chat-view">
-            <div id="chat-messages" class="chat-messages" role="log" aria-live="polite" aria-label="История сообщений">
-              <div id="chat-history-loader" class="chat-history-loader"></div>
-              <div id="chat-messages-list" class="chat-messages-list"></div>
-            </div>
+            <div class="chat-stage">
+              <div id="chat-messages" class="chat-messages" role="log" aria-live="polite" aria-label="История сообщений">
+                <div id="chat-history-loader" class="chat-history-loader"></div>
+                <div id="chat-messages-list" class="chat-messages-list"></div>
+              </div>
 
-            <div id="chat-emoji-panel" class="chat-popup-panel chat-emoji-panel" role="dialog" aria-label="Панель эмодзи" aria-hidden="true">
-              <div class="chat-popup-header">
-                <span class="chat-popup-title">ПАНЕЛЬ ЭМОДЗИ</span>
-                <button type="button" id="btn-close-emoji-panel" class="chat-popup-close" aria-label="Закрыть панель эмодзи">×</button>
+              <div id="chat-emoji-panel" class="chat-popup-panel chat-emoji-panel" role="dialog" aria-label="Панель эмодзи" aria-hidden="true">
+                <div class="chat-popup-header">
+                  <span class="chat-popup-title">ПАНЕЛЬ ЭМОДЗИ</span>
+                  <button type="button" id="btn-close-emoji-panel" class="chat-popup-close" aria-label="Закрыть панель эмодзи">×</button>
+                </div>
+                <div id="chat-emoji-grid" class="chat-emoji-grid"></div>
               </div>
-              <div id="chat-emoji-grid" class="chat-emoji-grid"></div>
-            </div>
 
-            <div id="chat-gif-panel" class="chat-popup-panel chat-gif-panel" role="dialog" aria-label="Поиск и тренды GIF" aria-hidden="true">
-              <div class="chat-popup-header">
-                <span class="chat-popup-title">ПОИСК И ТРЕНДЫ GIF</span>
-                <button type="button" id="btn-close-gif-panel" class="chat-popup-close" aria-label="Закрыть панель GIF">×</button>
+              <div id="chat-gif-panel" class="chat-popup-panel chat-gif-panel" role="dialog" aria-label="Поиск и тренды GIF" aria-hidden="true">
+                <div class="chat-popup-header">
+                  <span class="chat-popup-title">ПОИСК И ТРЕНДЫ GIF</span>
+                  <button type="button" id="btn-close-gif-panel" class="chat-popup-close" aria-label="Закрыть панель GIF">×</button>
+                </div>
+                <div class="chat-gif-search-row">
+                  <input
+                    type="text"
+                    id="input-gif-search"
+                    class="form-input chat-gif-search-input"
+                    placeholder="Поиск GIF..."
+                    autocomplete="off"
+                    spellcheck="false"
+                    aria-label="Поиск GIF"
+                  >
+                  <span id="chat-gif-counter" class="char-counter">0 / 20</span>
+                </div>
+                <div id="chat-gif-state" class="chat-gif-state" role="status" aria-live="polite"></div>
+                <div id="chat-gif-grid" class="chat-gif-grid"></div>
               </div>
-              <div class="chat-gif-search-row">
-                <input
-                  type="text"
-                  id="input-gif-search"
-                  class="form-input chat-gif-search-input"
-                  placeholder="Поиск GIF..."
-                  autocomplete="off"
-                  spellcheck="false"
-                  aria-label="Поиск GIF"
-                >
-                <span id="chat-gif-counter" class="char-counter">0 / 20</span>
-              </div>
-              <div id="chat-gif-state" class="chat-gif-state" role="status" aria-live="polite"></div>
-              <div id="chat-gif-grid" class="chat-gif-grid"></div>
             </div>
 
             <form id="chat-composer" class="chat-composer" novalidate>
@@ -550,6 +554,113 @@
       </div>
     </div>
   </div>
+
+  <!-- Modal: Управление группой (F_Group_3–16, F_Group_18–23; HLD §6 p. 42) -->
+  <dialog id="modal-group-manage" class="group-dialog" aria-labelledby="modal-group-manage-title" closedby="any">
+    <div class="group-dialog-card">
+      <div class="modal-header">
+        <h1 id="modal-group-manage-title" class="modal-title">УПРАВЛЕНИЕ ГРУППОЙ</h1>
+        <button type="button" id="btn-close-group-manage" class="modal-close-btn" aria-label="Закрыть">×</button>
+      </div>
+
+      <div id="group-manage-alert" class="form-alert" role="alert"></div>
+
+      <div class="group-profile-row">
+        <div id="group-manage-avatar" class="avatar-box avatar-lg is-group"></div>
+
+        <div class="group-profile-controls">
+          <div id="group-edit-controls" class="group-edit-controls">
+            <form id="form-group-title" class="group-title-form" novalidate>
+              <div class="form-label-row">
+                <label for="input-group-manage-title" class="form-label">НАЗВАНИЕ ГРУППЫ (1–20 СИМВ.)</label>
+                <span id="group-manage-title-counter" class="char-counter">0 / 20</span>
+              </div>
+              <div class="group-inline-row">
+                <input
+                  type="text"
+                  id="input-group-manage-title"
+                  name="title"
+                  class="form-input group-inline-input"
+                  autocomplete="off"
+                  placeholder="Название группы"
+                  aria-describedby="err-group-manage-title"
+                  required
+                >
+                <button type="submit" id="btn-save-group-title" class="btn btn-cyan btn-sm">OK</button>
+              </div>
+              <div id="err-group-manage-title" class="field-error" aria-live="polite"></div>
+            </form>
+
+            <div class="group-avatar-controls">
+              <input
+                type="file"
+                id="input-group-avatar"
+                accept="image/jpeg,image/png,.jpg,.jpeg,.png"
+                class="visually-hidden"
+              >
+              <button type="button" id="btn-upload-group-avatar" class="btn btn-cyan btn-sm">
+                ЗАГРУЗИТЬ АВАТАР (JPG/PNG ≤ 5 МБ)
+              </button>
+              <div id="group-avatar-error" class="profile-avatar-error" role="alert" aria-live="polite"></div>
+            </div>
+          </div>
+
+          <div id="group-readonly-info" class="group-readonly-info" hidden>
+            <div id="group-readonly-title" class="group-readonly-title"></div>
+            <div class="group-readonly-meta">
+              <span class="group-readonly-label">Ваша роль:</span>
+              <span id="group-readonly-role" class="role-badge is-member">MEMBER</span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <form id="form-group-add-member" class="group-add-form" novalidate>
+        <label for="select-group-add-contact" class="form-label">ДОБАВИТЬ ИЗ КОНТАКТОВ</label>
+        <div class="group-inline-row">
+          <select
+            id="select-group-add-contact"
+            name="user_id"
+            class="form-input group-contact-select"
+            aria-describedby="err-group-add-member"
+          >
+            <option value="">Загрузка контактов...</option>
+          </select>
+          <button type="submit" id="btn-group-add-member" class="btn btn-cyan btn-sm group-add-btn" aria-label="Добавить участника">+</button>
+        </div>
+        <div id="err-group-add-member" class="field-error" aria-live="polite"></div>
+      </form>
+
+      <div class="group-members-section">
+        <div class="group-section-header">
+          <span class="group-section-title">УЧАСТНИКИ (<span id="group-members-count">0</span>):</span>
+        </div>
+        <div id="group-members-list" class="group-members-list" role="list"></div>
+      </div>
+
+      <div class="group-footer-actions">
+        <button type="button" id="btn-group-leave" class="btn btn-cyan btn-sm">ПОКИНУТЬ</button>
+        <button type="button" id="btn-group-delete" class="btn btn-red btn-sm" hidden>УДАЛИТЬ ГРУППУ</button>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- Confirm Dialog: Выход / Удаление группы -->
+  <dialog id="modal-group-confirm" class="group-dialog group-confirm-dialog" aria-labelledby="modal-group-confirm-title" closedby="any">
+    <div class="group-dialog-card theme-red">
+      <div class="modal-header">
+        <h1 id="modal-group-confirm-title" class="modal-title is-danger">ПОДТВЕРЖДЕНИЕ</h1>
+        <button type="button" id="btn-close-group-confirm" class="modal-close-btn" aria-label="Закрыть">×</button>
+      </div>
+
+      <p id="group-confirm-text" class="group-confirm-text"></p>
+
+      <form method="dialog" class="card-actions is-end">
+        <button type="submit" value="cancel" id="btn-group-confirm-cancel" class="btn btn-muted btn-sm" autofocus>ОТМЕНА</button>
+        <button type="submit" value="confirm" id="btn-group-confirm-ok" class="btn btn-red btn-sm">ПОДТВЕРДИТЬ</button>
+      </form>
+    </div>
+  </dialog>
 
   <!-- Toast notifications -->
   <div id="app-toast" class="app-toast" role="status" aria-live="polite"></div>
