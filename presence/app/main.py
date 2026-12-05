@@ -71,6 +71,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
                     exchange_name=config.rabbitmq_exchange,
                     queue_name=config.rabbitmq_queue,
                     prefetch_count=config.rabbitmq_prefetch_count,
+                    retry_delay_seconds=config.rabbitmq_retry_delay_seconds,
                 )
                 await consumer.start()
                 app.state.event_consumer = consumer
@@ -106,7 +107,7 @@ async def health(
 
     if config.enable_event_consumer:
         consumer = getattr(app.state, "event_consumer", None)
-        if consumer is not None and not consumer.is_connected:
+        if consumer is None or not consumer.is_connected:
             raise AppError(ErrorCode.SERVICE_UNAVAILABLE)
 
     return {"status": "ok"}

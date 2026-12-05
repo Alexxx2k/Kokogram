@@ -15,7 +15,14 @@ class PresenceConfig:
     rabbitmq_exchange: str = "kokogram.events"
     rabbitmq_queue: str = "presence.events"
     rabbitmq_prefetch_count: int = 50
+    rabbitmq_retry_delay_seconds: float = 0.5
     enable_event_consumer: bool = True
+
+    def __post_init__(self) -> None:
+        if self.rabbitmq_prefetch_count < 1:
+            raise ValueError("rabbitmq_prefetch_count должен быть >= 1")
+        if self.rabbitmq_retry_delay_seconds < 0:
+            raise ValueError("rabbitmq_retry_delay_seconds должен быть >= 0")
 
     @classmethod
     def from_env(cls) -> "PresenceConfig":
@@ -44,6 +51,7 @@ class PresenceConfig:
         rabbitmq_exchange = os.getenv("RABBITMQ_EXCHANGE", "kokogram.events")
         rabbitmq_queue = os.getenv("RABBITMQ_QUEUE", "presence.events")
         rabbitmq_prefetch_count = int(os.getenv("RABBITMQ_PREFETCH_COUNT", "50"))
+        rabbitmq_retry_delay_seconds = float(os.getenv("RABBITMQ_RETRY_DELAY_SECONDS", "0.5"))
         enable_event_consumer = (
             os.getenv("ENABLE_EVENT_CONSUMER", "true").lower() in ("true", "1")
             and rabbitmq_url != "mock"
@@ -61,5 +69,6 @@ class PresenceConfig:
             rabbitmq_exchange=rabbitmq_exchange,
             rabbitmq_queue=rabbitmq_queue,
             rabbitmq_prefetch_count=rabbitmq_prefetch_count,
+            rabbitmq_retry_delay_seconds=rabbitmq_retry_delay_seconds,
             enable_event_consumer=enable_event_consumer,
         )
