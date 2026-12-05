@@ -1037,6 +1037,7 @@ export function initAppView() {
       state.blocks = items;
       state.blockedIds = new Set(items.map((u) => u.id));
       state.blocksLoaded = true;
+      chatView.syncBlockedIds(state.blockedIds);
     } else {
       errors.push(formatApiError(blocksRes.reason, 'Не удалось загрузить чёрный список'));
     }
@@ -1142,6 +1143,7 @@ export function initAppView() {
       if (!state.isActive || epoch !== state.sessionEpoch) return;
 
       state.blockedIds.add(userId);
+      chatView.syncBlockedIds(state.blockedIds);
       if (!state.blocks.some((u) => u.id === userId)) {
         const knownUser =
           (state.viewedUserProfile?.id === userId ? state.viewedUserProfile : null) ||
@@ -1172,6 +1174,7 @@ export function initAppView() {
 
       state.blockedIds.delete(userId);
       state.blocks = state.blocks.filter((u) => u.id !== userId);
+      chatView.syncBlockedIds(state.blockedIds);
 
       renderUserProfileModal();
       renderContactsModal();
@@ -1684,7 +1687,7 @@ export function initAppView() {
     state.isActive = true;
     state.currentUser = user;
     if (viewApp) viewApp.classList.add('is-active');
-    chatView.activate(user);
+    chatView.activate(user, state.blockedIds);
     renderCurrentUser();
 
     if (!wasActive) {

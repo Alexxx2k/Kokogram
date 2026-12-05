@@ -10,9 +10,12 @@
  *  - Message context menu: reply quotes, 24h editing, delete (scope=me/all).
  *  - File & image attachments: multipart upload (<= 50 MiB), previews, downloads & signed URL refresh.
  *  - GIF panel: trending (GET /gifs/trending), search (GET /gifs/search?q=, <= 20 chars) & send.
+ *  - Block banner for personal chats (F_Block_2, F_Block_3, HLD §6 p. 42) & 403 blocked handling.
+ *  - Real-time WebSocket message_created/edited/deleted/read events (F_Chat_21, NF_Perf_5, HLD §4.4).
  */
 
 import { ApiError, api } from '../api.js';
+import { wsClient } from '../ws.js';
 import {
   EMOJI_LIST,
   ENTITY_TYPES,
@@ -33,6 +36,7 @@ import { formatApiError } from '../utils.js';
 
 const HISTORY_PAGE_LIMIT = 30;
 const SCROLL_TOP_THRESHOLD_PX = 48;
+const SCROLL_BOTTOM_THRESHOLD_PX = 96;
 const MAX_COMPOSER_HEIGHT_PX = 128;
 const EDIT_WINDOW_MS = 24 * 60 * 60 * 1000;
 const REPLY_PREVIEW_LIMIT = 50;
@@ -170,6 +174,7 @@ export function initChatView({ onToast } = {}) {
   const gifGridEl = document.getElementById('chat-gif-grid');
   const inputEl = document.getElementById('chat-input');
   const sendBtnEl = document.getElementById('btn-chat-send');
+  const blockBannerEl = document.getElementById('chat-block-banner');
   const contextMenuEl = document.getElementById('chat-context-menu');
   const ctxReplyBtn = document.getElementById('ctx-msg-reply');
   const ctxEditBtn = document.getElementById('ctx-msg-edit');
@@ -211,6 +216,12 @@ export function initChatView({ onToast } = {}) {
     selectedFile: null,
     contextMenuMessageId: null,
     highlightTimer: null,
+    blockedIds: new Set(),
+    peerBlockedChatIds: new Set(),
+    wsUnsubscribers: [],
+    pendingCreatedQueue: [],
+    pendingDeletedIds: new Set(),
+    pendingReadAtMs: null,
   };
 
   /* ==========================================================================
@@ -597,6 +608,12 @@ export function initChatView({ onToast } = {}) {
     renderHistoryLoader();
   }
 
+  function isNearBottom() {
+    if (!messagesEl) return true;
+    const distance = messagesEl.scrollHeight - messagesEl.scrollTop - messagesEl.clientHeight;
+    return distance <= SCROLL_BOTTOM_THRESHOLD_PX;
+  }
+
   function scrollToBottom() {
     if (!messagesEl) return;
     messagesEl.scrollTop = messagesEl.scrollHeight;
@@ -647,6 +664,68 @@ export function initChatView({ onToast } = {}) {
     if (existingRow) {
       existingRow.replaceWith(createMessageRow(updatedMsg));
     }
+  }
+
+  function markMessageRowReadInDom(messageId) {
+    const row = findMessageRow(messageId);
+    if (!row) return;
+    const statusEl = row.querySelector('.message-status');
+    if (!statusEl) return;
+    statusEl.className = 'message-status is-read';
+    statusEl.textContent = '✓✓';
+    statusEl.title = 'Прочитано';
+    statusEl.setAttribute('aria-label', 'Прочитано');
+  }
+
+  function updateReplyQuotesForEditedMessage(updatedMsg) {
+    if (!updatedMsg?.id) return;
+    const nextPreview = buildReplyTextPreview(updatedMsg);
+    for (const candidate of [...state.messages]) {
+      if (
+        candidate?.reply_to &&
+        !candidate.reply_to.deleted &&
+        candidate.reply_to.message_id === updatedMsg.id
+      ) {
+        replaceMessageInDom({
+          ...candidate,
+          reply_to: { ...candidate.reply_to, text_preview: nextPreview },
+        });
+      }
+    }
+  }
+
+  function clearComposerReferencesToMessage(messageId) {
+    if (!messageId) return;
+    if (state.contextMenuMessageId === messageId) {
+      closeContextMenu();
+    }
+    if (state.editingMessage?.id === messageId) {
+      state.editingMessage = null;
+      resetComposerDraft();
+      updateComposerBanner();
+      syncAttachmentControlsForMode();
+    }
+    if (state.replyTo?.id === messageId) {
+      state.replyTo = null;
+      updateComposerBanner();
+    }
+  }
+
+  function applyDeletedMessageForAll(messageId) {
+    if (!messageId) return;
+    if (state.messageMap.has(messageId)) {
+      removeMessageFromDom(messageId);
+    }
+    for (const candidate of [...state.messages]) {
+      if (
+        candidate?.reply_to &&
+        !candidate.reply_to.deleted &&
+        candidate.reply_to.message_id === messageId
+      ) {
+        replaceMessageInDom({ ...candidate, reply_to: { deleted: true } });
+      }
+    }
+    clearComposerReferencesToMessage(messageId);
   }
 
   function removeMessageFromDom(messageId) {
@@ -792,6 +871,54 @@ export function initChatView({ onToast } = {}) {
     if (btnGifToggle) {
       btnGifToggle.disabled = isEditing;
     }
+  }
+
+  function isChatBlocked(chat = state.activeChat) {
+    if (!chat || chat.type !== 'personal') return false;
+    const peerId = chat.peer?.id;
+    if (peerId && state.blockedIds.has(peerId)) {
+      return true;
+    }
+    return state.peerBlockedChatIds.has(chat.id);
+  }
+
+  function isBlockedApiError(err) {
+    return err instanceof ApiError && err.code === 'blocked';
+  }
+
+  function updateBlockBanner() {
+    const blocked = Boolean(state.activeChat) && isChatBlocked(state.activeChat);
+    if (composerFormEl) {
+      composerFormEl.classList.toggle('is-hidden', blocked);
+      composerFormEl.setAttribute('aria-hidden', blocked ? 'true' : 'false');
+    }
+    if (blockBannerEl) {
+      blockBannerEl.classList.toggle('is-visible', blocked);
+      blockBannerEl.setAttribute('aria-hidden', blocked ? 'false' : 'true');
+    }
+
+    if (blocked) {
+      closeContextMenu();
+      toggleEmojiPanel(false);
+      toggleGifPanel(false);
+      if (state.selectedFile) {
+        clearFileSelection();
+      }
+      if (state.editingMessage || state.replyTo) {
+        cancelComposerMode();
+      }
+      setComposerError('');
+    }
+  }
+
+  function handleBlockedSendFailure(chatId) {
+    if (chatId) {
+      state.peerBlockedChatIds.add(chatId);
+    }
+    if (state.activeChat?.id === chatId) {
+      updateBlockBanner();
+    }
+    notifyError('Сообщения заблокированы: установлена блокировка');
   }
 
   function renderFileChip() {
@@ -957,7 +1084,7 @@ export function initChatView({ onToast } = {}) {
   }
 
   function startReply(msg) {
-    if (!msg?.id) return;
+    if (!msg?.id || isChatBlocked()) return;
     if (state.editingMessage) {
       state.editingMessage = null;
       resetComposerDraft();
@@ -970,7 +1097,7 @@ export function initChatView({ onToast } = {}) {
   }
 
   function startEdit(msg) {
-    if (!msg?.id) return;
+    if (!msg?.id || isChatBlocked()) return;
     state.replyTo = null;
     state.editingMessage = msg;
     clearFileSelection();
@@ -1010,12 +1137,13 @@ export function initChatView({ onToast } = {}) {
     if (!contextMenuEl || !msg?.id) return;
 
     const isOwn = Boolean(state.currentUser && msg.sender_id === state.currentUser.id);
+    const blocked = isChatBlocked();
     const canEdit = isOwn && isWithinEditWindow(msg);
 
     state.contextMenuMessageId = msg.id;
 
-    if (ctxReplyBtn) ctxReplyBtn.hidden = false;
-    if (ctxEditBtn) ctxEditBtn.hidden = !canEdit;
+    if (ctxReplyBtn) ctxReplyBtn.hidden = blocked;
+    if (ctxEditBtn) ctxEditBtn.hidden = blocked || !canEdit;
     if (ctxDeleteMeBtn) ctxDeleteMeBtn.hidden = !isOwn;
     if (ctxDeleteAllBtn) ctxDeleteAllBtn.hidden = !isOwn;
 
@@ -1150,6 +1278,9 @@ export function initChatView({ onToast } = {}) {
 
   function toggleEmojiPanel(forceOpen) {
     const next = typeof forceOpen === 'boolean' ? forceOpen : !state.emojiPanelOpen;
+    if (next && isChatBlocked()) {
+      return;
+    }
     if (next && state.gifPanelOpen) {
       toggleGifPanel(false);
     }
@@ -1277,7 +1408,7 @@ export function initChatView({ onToast } = {}) {
 
   function toggleGifPanel(forceOpen) {
     const next = typeof forceOpen === 'boolean' ? forceOpen : !state.gifPanelOpen;
-    if (next && state.editingMessage) {
+    if (next && (state.editingMessage || isChatBlocked())) {
       return;
     }
 
@@ -1477,6 +1608,9 @@ export function initChatView({ onToast } = {}) {
 
     state.messages = [];
     state.messageMap.clear();
+    state.pendingCreatedQueue = [];
+    state.pendingDeletedIds.clear();
+    state.pendingReadAtMs = null;
     state.nextCursor = null;
     state.loadingInitial = true;
     state.loadingOlder = false;
@@ -1534,17 +1668,49 @@ export function initChatView({ onToast } = {}) {
     const ordered = [...rawItems].reverse();
 
     for (const msg of ordered) {
-      if (msg?.id && !state.messageMap.has(msg.id)) {
+      if (
+        msg?.id &&
+        !state.pendingDeletedIds.has(msg.id) &&
+        !state.messageMap.has(msg.id)
+      ) {
         state.messageMap.set(msg.id, msg);
         state.messages.push(msg);
       }
     }
+
+    const queuedExtras = [];
+    for (const queued of state.pendingCreatedQueue) {
+      if (
+        queued?.id &&
+        !state.pendingDeletedIds.has(queued.id) &&
+        !state.messageMap.has(queued.id)
+      ) {
+        state.messageMap.set(queued.id, queued);
+        state.messages.push(queued);
+        queuedExtras.push(queued);
+      }
+    }
+
+    if (state.pendingReadAtMs !== null && state.currentUser) {
+      for (const msg of state.messages) {
+        if (msg.sender_id === state.currentUser.id && msg.status !== 'read') {
+          const createdMs = Date.parse(msg.created_at);
+          if (!Number.isNaN(createdMs) && createdMs <= state.pendingReadAtMs) {
+            msg.status = 'read';
+          }
+        }
+      }
+    }
+
+    state.pendingCreatedQueue = [];
+    state.pendingDeletedIds.clear();
+    state.pendingReadAtMs = null;
     state.nextCursor = payload.next_cursor || null;
 
     renderInitialFeed();
     scrollToBottom();
 
-    resolveMissingSenders(state.messages, chatToken, sessEpoch);
+    resolveMissingSenders([...state.messages, ...queuedExtras], chatToken, sessEpoch);
     markChatRead(chatId, chatToken, sessEpoch);
   }
 
@@ -1637,28 +1803,11 @@ export function initChatView({ onToast } = {}) {
         return;
       }
 
-      removeMessageFromDom(msg.id);
-
       if (scope === 'all') {
-        for (const candidate of [...state.messages]) {
-          if (
-            candidate?.reply_to &&
-            !candidate.reply_to.deleted &&
-            candidate.reply_to.message_id === msg.id
-          ) {
-            replaceMessageInDom({ ...candidate, reply_to: { deleted: true } });
-          }
-        }
-      }
-
-      if (state.editingMessage?.id === msg.id) {
-        state.editingMessage = null;
-        resetComposerDraft();
-        updateComposerBanner();
-      }
-      if (state.replyTo?.id === msg.id) {
-        state.replyTo = null;
-        updateComposerBanner();
+        applyDeletedMessageForAll(msg.id);
+      } else {
+        removeMessageFromDom(msg.id);
+        clearComposerReferencesToMessage(msg.id);
       }
     } catch (err) {
       if (
@@ -1769,6 +1918,9 @@ export function initChatView({ onToast } = {}) {
 
   function mapValidationSendError(err, fallback) {
     if (err instanceof ApiError) {
+      if (err.code === 'blocked') {
+        return 'Ошибка (blocked): Сообщения заблокированы: установлена блокировка';
+      }
       if (err.status === 413 || err.code === 'file_too_large') {
         return 'Ошибка (file_too_large): Размер файла превышает 50 МБ (52 428 800 байт)';
       }
@@ -1865,7 +2017,8 @@ export function initChatView({ onToast } = {}) {
       !gif?.url ||
       state.sending ||
       state.gifSending ||
-      state.editingMessage
+      state.editingMessage ||
+      isChatBlocked()
     ) {
       return;
     }
@@ -1912,6 +2065,10 @@ export function initChatView({ onToast } = {}) {
       }
 
       state.gifSending = false;
+      if (isBlockedApiError(err)) {
+        handleBlockedSendFailure(chatId);
+        return;
+      }
       const msg = mapValidationSendError(err, 'Не удалось отправить GIF');
       if (state.gifPanelOpen) {
         state.gifError = msg;
@@ -1924,7 +2081,7 @@ export function initChatView({ onToast } = {}) {
 
   async function handleSendSubmit(e) {
     if (e) e.preventDefault();
-    if (!state.isActive || !state.activeChat || state.sending) {
+    if (!state.isActive || !state.activeChat || state.sending || isChatBlocked()) {
       return;
     }
 
@@ -1985,20 +2142,7 @@ export function initChatView({ onToast } = {}) {
         updateComposerBanner();
         syncAttachmentControlsForMode();
         replaceMessageInDom(updated);
-
-        const nextPreview = buildReplyTextPreview(updated);
-        for (const candidate of [...state.messages]) {
-          if (
-            candidate?.reply_to &&
-            !candidate.reply_to.deleted &&
-            candidate.reply_to.message_id === updated.id
-          ) {
-            replaceMessageInDom({
-              ...candidate,
-              reply_to: { ...candidate.reply_to, text_preview: nextPreview },
-            });
-          }
-        }
+        updateReplyQuotesForEditedMessage(updated);
       } else {
         const replyToId = state.replyTo ? state.replyTo.id : null;
         let created;
@@ -2052,6 +2196,11 @@ export function initChatView({ onToast } = {}) {
         return;
       }
 
+      if (isBlockedApiError(err)) {
+        handleBlockedSendFailure(chatId);
+        return;
+      }
+
       const fallback = editingTarget
         ? 'Не удалось отредактировать сообщение'
         : 'Не удалось отправить сообщение';
@@ -2061,6 +2210,126 @@ export function initChatView({ onToast } = {}) {
       if (sendBtnEl) {
         sendBtnEl.disabled = false;
         sendBtnEl.textContent = state.editingMessage ? 'СОХРАНИТЬ' : 'ОТПРАВИТЬ';
+      }
+    }
+  }
+
+  /* ==========================================================================
+     WebSocket Event Handlers (HLD §4.4; FS F_Chat_5, F_Chat_21, F_Group_24)
+     ========================================================================== */
+
+  function handleWsMessageCreated(payload) {
+    if (!state.isActive || !state.activeChat) return;
+    const msg = payload?.message;
+    if (!msg || typeof msg.id !== 'string' || msg.chat_id !== state.activeChat.id) {
+      return;
+    }
+
+    const isOwn = Boolean(state.currentUser && msg.sender_id === state.currentUser.id);
+    if (!isOwn && state.activeChat.type === 'personal' && state.peerBlockedChatIds.has(msg.chat_id)) {
+      state.peerBlockedChatIds.delete(msg.chat_id);
+      updateBlockBanner();
+    }
+
+    if (state.loadingInitial) {
+      state.pendingDeletedIds.delete(msg.id);
+      if (!state.pendingCreatedQueue.some((item) => item?.id === msg.id)) {
+        state.pendingCreatedQueue.push(msg);
+      }
+      return;
+    }
+
+    if (state.initialError || state.messageMap.has(msg.id)) {
+      return;
+    }
+
+    const shouldAutoScroll = isOwn || isNearBottom();
+    appendMessageToDom(msg);
+    if (shouldAutoScroll) {
+      scrollToBottom();
+    }
+
+    resolveMissingSenders([msg], state.chatEpoch, state.sessionEpoch);
+    if (!isOwn) {
+      markChatRead(msg.chat_id, state.chatEpoch, state.sessionEpoch);
+    }
+  }
+
+  function handleWsMessageEdited(payload) {
+    if (!state.isActive || !state.activeChat) return;
+    const msg = payload?.message;
+    if (!msg || typeof msg.id !== 'string' || msg.chat_id !== state.activeChat.id) {
+      return;
+    }
+
+    const existing = state.messageMap.get(msg.id);
+    if (!existing) {
+      return;
+    }
+
+    const merged =
+      existing.status === 'read' && msg.status !== 'read'
+        ? { ...msg, status: 'read' }
+        : msg;
+
+    replaceMessageInDom(merged);
+    updateReplyQuotesForEditedMessage(merged);
+    resolveMissingSenders([merged], state.chatEpoch, state.sessionEpoch);
+
+    if (state.replyTo?.id === merged.id) {
+      state.replyTo = merged;
+      updateComposerBanner();
+    }
+    if (state.editingMessage?.id === merged.id && !state.sending) {
+      state.editingMessage = merged;
+    }
+  }
+
+  function handleWsMessageDeleted(payload) {
+    if (!state.isActive || !state.activeChat) return;
+    const chatId = payload?.chat_id;
+    const messageId = payload?.message_id;
+    if (!chatId || !messageId || chatId !== state.activeChat.id) {
+      return;
+    }
+
+    if (state.loadingInitial) {
+      state.pendingDeletedIds.add(messageId);
+      state.pendingCreatedQueue = state.pendingCreatedQueue.filter((item) => item?.id !== messageId);
+      return;
+    }
+
+    applyDeletedMessageForAll(messageId);
+  }
+
+  function handleWsMessageRead(payload) {
+    if (!state.isActive || !state.activeChat || !state.currentUser) return;
+    const chatId = payload?.chat_id;
+    const readerId = payload?.reader_id;
+    const lastReadAt = payload?.last_read_at;
+    if (!chatId || chatId !== state.activeChat.id || !readerId || readerId === state.currentUser.id) {
+      return;
+    }
+
+    const lastReadMs = Date.parse(lastReadAt);
+    if (Number.isNaN(lastReadMs)) {
+      return;
+    }
+
+    if (state.loadingInitial) {
+      state.pendingReadAtMs =
+        state.pendingReadAtMs === null ? lastReadMs : Math.max(state.pendingReadAtMs, lastReadMs);
+      return;
+    }
+
+    for (const msg of state.messages) {
+      if (msg.sender_id !== state.currentUser.id || msg.status === 'read') {
+        continue;
+      }
+      const createdMs = Date.parse(msg.created_at);
+      if (!Number.isNaN(createdMs) && createdMs <= lastReadMs) {
+        msg.status = 'read';
+        markMessageRowReadInDom(msg.id);
       }
     }
   }
@@ -2097,7 +2366,7 @@ export function initChatView({ onToast } = {}) {
 
   if (btnFileAttach && fileInputEl) {
     btnFileAttach.addEventListener('click', () => {
-      if (!state.activeChat || state.editingMessage) return;
+      if (!state.activeChat || state.editingMessage || isChatBlocked()) return;
       fileInputEl.click();
     });
 
@@ -2113,7 +2382,7 @@ export function initChatView({ onToast } = {}) {
         return;
       }
 
-      if (state.editingMessage) {
+      if (state.editingMessage || isChatBlocked()) {
         clearFileSelection();
         return;
       }
@@ -2322,11 +2591,22 @@ export function initChatView({ onToast } = {}) {
     }
   }
 
+  function syncBlockedIds(blockedIds) {
+    state.blockedIds =
+      blockedIds instanceof Set
+        ? new Set(blockedIds)
+        : new Set(Array.isArray(blockedIds) ? blockedIds : []);
+    updateBlockBanner();
+  }
+
   function clear() {
     state.chatEpoch += 1;
     state.activeChat = null;
     state.messages = [];
     state.messageMap.clear();
+    state.pendingCreatedQueue = [];
+    state.pendingDeletedIds.clear();
+    state.pendingReadAtMs = null;
     state.nextCursor = null;
     state.loadingInitial = false;
     state.loadingOlder = false;
@@ -2342,6 +2622,7 @@ export function initChatView({ onToast } = {}) {
     resetComposerDraft();
     updateComposerBanner();
     syncAttachmentControlsForMode();
+    updateBlockBanner();
     renderInitialFeed();
   }
 
@@ -2356,9 +2637,11 @@ export function initChatView({ onToast } = {}) {
       if (chat.peer) {
         seedUserProfile(chat.peer);
       }
+      updateBlockBanner();
       return;
     }
 
+    state.peerBlockedChatIds.delete(chat.id);
     state.activeChat = chat;
     state.replyTo = null;
     state.editingMessage = null;
@@ -2370,23 +2653,47 @@ export function initChatView({ onToast } = {}) {
     resetComposerDraft();
     updateComposerBanner();
     syncAttachmentControlsForMode();
+    updateBlockBanner();
     loadInitialHistory(chat);
   }
 
-  function activate(user) {
-    if (!state.isActive) {
+  function activate(user, blockedIds = null) {
+    const wasActive = state.isActive;
+    if (!wasActive) {
       state.sessionEpoch += 1;
     }
     state.isActive = true;
+    for (const unsub of state.wsUnsubscribers) {
+      unsub();
+    }
+    state.wsUnsubscribers = [
+      wsClient.on('message_created', handleWsMessageCreated),
+      wsClient.on('message_edited', handleWsMessageEdited),
+      wsClient.on('message_deleted', handleWsMessageDeleted),
+      wsClient.on('message_read', handleWsMessageRead),
+    ];
+    if (blockedIds !== null) {
+      state.blockedIds =
+        blockedIds instanceof Set
+          ? new Set(blockedIds)
+          : new Set(Array.isArray(blockedIds) ? blockedIds : []);
+    }
     setCurrentUser(user);
+    updateBlockBanner();
   }
 
   function deactivate() {
     state.isActive = false;
     state.sessionEpoch += 1;
+    for (const unsub of state.wsUnsubscribers) {
+      unsub();
+    }
+    state.wsUnsubscribers = [];
     state.currentUser = null;
     state.userProfiles.clear();
     state.pendingUserFetches.clear();
+    state.blockedIds.clear();
+    state.peerBlockedChatIds.clear();
     clear();
   }
 
@@ -2394,6 +2701,7 @@ export function initChatView({ onToast } = {}) {
     activate,
     deactivate,
     setCurrentUser,
+    syncBlockedIds,
     openChat,
     clear,
   };
