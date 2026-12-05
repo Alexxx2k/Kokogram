@@ -95,8 +95,11 @@ services:
     depends_on:
       redis:
         condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
     environment:
       REDIS_URL: redis://redis:6379/0
+      RABBITMQ_URL: amqp://${RABBITMQ_USER:-kokogram}:${RABBITMQ_PASSWORD:-kokogram}@rabbitmq:5672/
       GATEWAY_URL: http://gateway:8000
   gif:
     profiles: [ full ]

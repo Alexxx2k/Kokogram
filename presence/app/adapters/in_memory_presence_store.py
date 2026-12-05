@@ -132,3 +132,18 @@ class InMemoryPresenceStore:
         if not subs:
             return set()
         return set(subs)
+
+    async def get_connections_for_users(self, user_ids: list[UUID]) -> set[str]:
+        if not user_ids:
+            return set()
+
+        now_ts = self._clock.now().timestamp()
+        active_connections: set[str] = set()
+        for user_id in dict.fromkeys(user_ids):
+            conns = self._user_connections.get(user_id)
+            if not conns:
+                continue
+            for conn_id in conns:
+                if conn_id in self._connections and self._expirations.get(conn_id, 0.0) > now_ts:
+                    active_connections.add(conn_id)
+        return active_connections
