@@ -17,6 +17,8 @@ from sqlalchemy.ext.asyncio import (
     create_async_engine,
 )
 
+from chats.app.adapters.avatar_inspector import PillowAvatarInspector
+from chats.app.adapters.avatar_storage import InMemoryAvatarStorage, S3AvatarStorage
 from chats.app.adapters.http_users_client import HttpUsersClient
 from chats.app.adapters.in_memory_repositories import (
     InMemoryChatRepository,
@@ -24,18 +26,21 @@ from chats.app.adapters.in_memory_repositories import (
 )
 from chats.app.adapters.in_memory_users_client import InMemoryUsersClient
 from chats.app.adapters.noop_event_publisher import NoopEventPublisher
+from chats.app.adapters.rabbit_event_publisher import RabbitEventPublisher
 from chats.app.adapters.recording_event_publisher import RecordingEventPublisher
 from chats.app.adapters.sqlalchemy_repositories import (
     SqlAlchemyChatRepository,
     SqlAlchemyMemberRepository,
 )
 from chats.app.config import ChatsConfig
+from chats.app.ports.avatar_storage import AvatarInspector, AvatarStorage
 from chats.app.ports.chat_repository import ChatRepository
 from chats.app.ports.event_publisher import EventPublisher
 from chats.app.ports.member_repository import MemberRepository
 from chats.app.ports.users_client import UsersClient
 from chats.app.services.chat_query_service import ChatQueryService
 from chats.app.services.chat_service import ChatService
+from chats.app.services.membership_service import MembershipService
 
 logger = logging.getLogger(__name__)
 
@@ -54,6 +59,11 @@ class _AppResources:
         default_factory=RecordingEventPublisher
     )
     noop_event_publisher: NoopEventPublisher = field(default_factory=NoopEventPublisher)
+    rabbit_event_publishers: dict[asyncio.AbstractEventLoop, RabbitEventPublisher] = field(
+        default_factory=dict
+    )
+    in_memory_avatar_storage: InMemoryAvatarStorage = field(default_factory=InMemoryAvatarStorage)
+    s3_avatar_storage: S3AvatarStorage | None = None
     engines: dict[
         tuple[int, str],
         tuple[asyncio.AbstractEventLoop, AsyncEngine, async_sessionmaker[AsyncSession]],
@@ -176,6 +186,21 @@ async def close_app_resources(application: FastAPI) -> None:
 
     current_loop = asyncio.get_running_loop()
 
+    storage = resources.s3_avatar_storage
+    resources.s3_avatar_storage = None
+    if storage is not None:
+        try:
+            await storage.close()
+        except Exception:
+            logger.warning("Failed to close S3 client", exc_info=True)
+
+    publisher = resources.rabbit_event_publishers.pop(current_loop, None)
+    if publisher is not None:
+        try:
+            await publisher.close()
+        except Exception:
+            logger.warning("Failed to close RabbitMQ connection", exc_info=True)
+
     engines = list(resources.engines.values())
     resources.engines.clear()
     for stored_loop, engine, _ in engines:
@@ -231,14 +256,58 @@ def get_users_client(
     return HttpUsersClient(base_url=config.users_service_url, client=http_client)
 
 
-def get_event_publisher(
+async def get_rabbit_event_publisher(
     request: Request,
     config: Annotated[ChatsConfig, Depends(get_chats_config)],
+) -> RabbitEventPublisher | None:
+    if config.use_recording_event_publisher or config.use_noop_event_publisher:
+        return None
+    resources = get_app_resources(request.app)
+    publishers = resources.rabbit_event_publishers
+    for closed_loop in [loop for loop in publishers if loop.is_closed()]:
+        publishers.pop(closed_loop)
+    loop = asyncio.get_running_loop()
+    if loop not in publishers:
+        publishers[loop] = RabbitEventPublisher(config.rabbitmq_url, config.rabbitmq_exchange)
+    return publishers[loop]
+
+
+async def get_event_publisher(
+    request: Request,
+    config: Annotated[ChatsConfig, Depends(get_chats_config)],
+    rabbit: Annotated[RabbitEventPublisher | None, Depends(get_rabbit_event_publisher)],
 ) -> EventPublisher:
+    if rabbit is not None:
+        return rabbit
     resources = get_app_resources(request.app)
     if config.use_recording_event_publisher:
         return resources.recording_event_publisher
     return resources.noop_event_publisher
+
+
+async def get_s3_avatar_storage(
+    request: Request,
+    config: Annotated[ChatsConfig, Depends(get_chats_config)],
+) -> S3AvatarStorage | None:
+    if config.use_in_memory_avatar_storage:
+        return None
+    resources = get_app_resources(request.app)
+    if resources.s3_avatar_storage is None:
+        resources.s3_avatar_storage = S3AvatarStorage(config)
+    return resources.s3_avatar_storage
+
+
+async def get_avatar_storage(
+    request: Request,
+    storage: Annotated[S3AvatarStorage | None, Depends(get_s3_avatar_storage)],
+) -> AvatarStorage:
+    if storage is not None:
+        return storage
+    return get_app_resources(request.app).in_memory_avatar_storage
+
+
+def get_avatar_inspector() -> AvatarInspector:
+    return PillowAvatarInspector()
 
 
 def get_chat_service(
@@ -249,6 +318,9 @@ def get_chat_service(
     clock: Annotated[Clock, Depends(get_clock)],
     id_generator: Annotated[IdGenerator, Depends(get_id_generator)],
     url_signer: Annotated[UrlSigner, Depends(get_url_signer)],
+    avatar_storage: Annotated[AvatarStorage, Depends(get_avatar_storage)],
+    avatar_inspector: Annotated[AvatarInspector, Depends(get_avatar_inspector)],
+    config: Annotated[ChatsConfig, Depends(get_chats_config)],
 ) -> ChatService:
     return ChatService(
         chat_repo=chat_repo,
@@ -258,6 +330,9 @@ def get_chat_service(
         clock=clock,
         id_generator=id_generator,
         url_signer=url_signer,
+        avatar_storage=avatar_storage,
+        avatar_inspector=avatar_inspector,
+        avatar_max_bytes=config.avatar_max_bytes,
     )
 
 
@@ -272,6 +347,20 @@ def get_chat_query_service(
         member_repo=member_repo,
         users_client=users_client,
         url_signer=url_signer,
+    )
+
+
+def get_membership_service(
+    chat_repo: Annotated[ChatRepository, Depends(get_chat_repository)],
+    member_repo: Annotated[MemberRepository, Depends(get_member_repository)],
+    users_client: Annotated[UsersClient, Depends(get_users_client)],
+    event_publisher: Annotated[EventPublisher, Depends(get_event_publisher)],
+    clock: Annotated[Clock, Depends(get_clock)],
+    id_generator: Annotated[IdGenerator, Depends(get_id_generator)],
+    avatar_storage: Annotated[AvatarStorage, Depends(get_avatar_storage)],
+) -> MembershipService:
+    return MembershipService(
+        chat_repo, member_repo, users_client, event_publisher, clock, id_generator, avatar_storage
     )
 
 

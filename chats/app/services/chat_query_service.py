@@ -7,9 +7,11 @@ from chats.app.domain import ChatRecord, ChatType, ChatView, MembershipInfo, Use
 from chats.app.ports.chat_repository import ChatRepository
 from chats.app.ports.member_repository import MemberRepository
 from chats.app.ports.users_client import UsersClient
-from chats.app.services._helpers import build_chat_view, extract_peer_id_from_direct_key
-
-USERS_BATCH_LIMIT = 100
+from chats.app.services._helpers import (
+    build_chat_view,
+    extract_peer_id_from_direct_key,
+    fetch_profiles_batched,
+)
 
 
 class ChatQueryService:
@@ -41,7 +43,7 @@ class ChatQueryService:
                     seen_peers.add(peer_id)
                     unique_peer_ids.append(peer_id)
 
-        profiles = await self._fetch_profiles_batched(unique_peer_ids)
+        profiles = await fetch_profiles_batched(self._users_client, unique_peer_ids)
 
         result: list[ChatView] = []
         for chat, member in entries:
@@ -105,12 +107,3 @@ class ChatQueryService:
             if member.user_id != current_user_id:
                 return member.user_id
         return None
-
-    async def _fetch_profiles_batched(self, user_ids: list[UUID]) -> dict[UUID, UserProfile]:
-        if not user_ids:
-            return {}
-        profiles: dict[UUID, UserProfile] = {}
-        for offset in range(0, len(user_ids), USERS_BATCH_LIMIT):
-            batch = user_ids[offset : offset + USERS_BATCH_LIMIT]
-            profiles.update(await self._users_client.get_users(batch))
-        return profiles
