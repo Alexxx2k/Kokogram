@@ -1395,6 +1395,7 @@ export function initGroupView({
     if (isSelf) {
       const existingChat = typeof getChatById === 'function' ? getChatById(chatId) : null;
       if (existingChat) {
+        bumpChatSeq(chatId);
         onChatUpdated?.({ ...existingChat, my_role: role });
       } else {
         fetchAndApplyChat(chatId);

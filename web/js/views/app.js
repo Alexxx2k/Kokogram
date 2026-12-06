@@ -1707,6 +1707,9 @@ export function initAppView() {
 
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
+      if (document.querySelector('dialog[open]')) {
+        return;
+      }
       closeAllModals();
     }
   });

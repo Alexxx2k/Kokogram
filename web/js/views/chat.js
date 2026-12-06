@@ -2702,7 +2702,7 @@ export function initChatView({ onToast } = {}) {
 
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
-      if (document.querySelector('.modal-backdrop.is-open')) {
+      if (document.querySelector('.modal-backdrop.is-open, dialog[open]')) {
         return;
       }
       if (state.contextMenuMessageId) {
