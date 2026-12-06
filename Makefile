@@ -8,7 +8,7 @@ ifneq (,$(wildcard docker-compose.local.yml))
 COMPOSE += -f docker-compose.local.yml
 endif
 
-.PHONY: help up up-full svc down restart ps logs clean migrate migrate-down
+.PHONY: help up up-full start svc down restart ps logs clean migrate migrate-down
 
 help: ## Показать список команд
 	@grep -E '^[a-z-]+:.*##' $(MAKEFILE_LIST) | sed 's/:.*##/ -/'
@@ -18,6 +18,9 @@ up: ## Поднять инфраструктуру (profile infra) и дожда
 
 up-full: ## Поднять всю систему (profile full): инфраструктура и сервисы
 	$(COMPOSE) --profile full up -d --build --wait --wait-timeout 180
+
+start: ## Поднять всю систему (profile full) без пересборки образов
+	$(COMPOSE) --profile full up -d --wait --wait-timeout 180
 
 svc: ## Пересобрать и перезапустить один сервис в Docker: make svc s=users
 	@test -n "$(s)" || (echo "Использование: make svc s=users" && exit 1)

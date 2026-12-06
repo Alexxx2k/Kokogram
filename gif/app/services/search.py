@@ -25,6 +25,8 @@ class SearchService:
 
             variants = []
             for variant_name, variant_data in images.items():
+                if not isinstance(variant_data, dict) or variant_name.endswith("_still"):
+                    continue
                 try:
                     url = variant_data.get("url")
                     size_str = variant_data.get("size")
