@@ -32,12 +32,20 @@ async def get_cdn_client(request: Request) -> AsyncGenerator[CdnHttpClient, None
         yield CdnHttpClient(client)
 
 
-async def get_redis_cache() -> AsyncGenerator[RedisGifCache, None]:
+async def get_redis_client(request: Request) -> AsyncGenerator[aioredis.Redis, None]:
+    existing_redis = getattr(request.app.state, "redis", None)
+    if existing_redis is not None:
+        yield existing_redis
+        return
     redis = aioredis.from_url(settings.REDIS_URL, decode_responses=True)
     try:
-        yield RedisGifCache(redis)
+        yield redis
     finally:
         await redis.aclose()
+
+
+def get_redis_cache(redis: aioredis.Redis = Depends(get_redis_client)) -> RedisGifCache:
+    return RedisGifCache(redis)
 
 
 async def get_search_service(

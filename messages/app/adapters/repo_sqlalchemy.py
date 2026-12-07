@@ -114,6 +114,16 @@ class SqlAlchemyMessageRepository:
         messages = await self._rows_to_dtos_with_attachments([row])
         return messages[0]
 
+    async def get_by_ids(self, message_ids: list[str]) -> dict[str, MessageDTO]:
+        unique_ids = list(dict.fromkeys(message_ids))
+        if not unique_ids:
+            return {}
+        stmt = select(_messages_table).where(_messages_table.c.id.in_(unique_ids))
+        result = await self.session.execute(stmt)
+        rows = result.mappings().all()
+        messages = await self._rows_to_dtos_with_attachments(rows)
+        return {msg.id: msg for msg in messages}
+
     async def get_history(
         self, chat_id: str, user_id: str, limit: int, before_cursor: str | None
     ) -> tuple[list[MessageDTO], str | None]:

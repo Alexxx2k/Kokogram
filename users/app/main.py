@@ -1,12 +1,14 @@
+import asyncio
 import inspect
 from collections.abc import AsyncIterator
 from contextlib import AsyncExitStack, asynccontextmanager
 
 import httpx
-from fastapi import FastAPI
-from kokogram_shared import UuidGenerator
+from fastapi import FastAPI, Request
+from kokogram_shared import AppError, ErrorCode, UuidGenerator
 from kokogram_shared.fastapi_handlers import register_error_handlers
 from kokogram_shared.fastapi_middleware import setup_observability
+from sqlalchemy.exc import SQLAlchemyError
 
 from users.app.adapters.avatar_storage import S3AvatarStorage
 from users.app.adapters.database import Database
@@ -19,6 +21,8 @@ from users.app.api.contacts import router as contacts_router
 from users.app.api.dependencies import get_settings
 from users.app.api.internal import router as internal_router
 from users.app.api.users import router as users_router
+
+_HEALTH_TIMEOUT_SECONDS = 2.5
 
 
 @asynccontextmanager
@@ -61,5 +65,17 @@ app.include_router(contacts_router)
 
 
 @app.get("/health")
-def health() -> dict:
+async def health(request: Request) -> dict[str, str]:
+    database = getattr(request.app.state, "database", None)
+    storage = getattr(request.app.state, "avatar_storage", None)
+    try:
+        async with asyncio.timeout(_HEALTH_TIMEOUT_SECONDS):
+            if database is not None:
+                await database.check_health()
+            if storage is not None and hasattr(storage, "check_health"):
+                await storage.check_health()
+    except AppError:
+        raise
+    except (SQLAlchemyError, OSError, TimeoutError) as exc:
+        raise AppError(ErrorCode.SERVICE_UNAVAILABLE) from exc
     return {"status": "ok"}
