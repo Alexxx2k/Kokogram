@@ -133,7 +133,8 @@ make clean  # остановить и удалить данные (volumes)
 make help  # список всех команд
 ```
 
-Порты: PostgreSQL `5432`, Redis `6379`, RabbitMQ `5672` (панель `15672`), SeaweedFS S3 `8333` (Filer UI `8888`), Giphy-заглушка `8090`, API Gateway `8000`, веб-клиент `8080`.
+Порты: PostgreSQL `5432`, Redis `6379`, RabbitMQ `5672` (панель `15672`), SeaweedFS S3 `8333` (Filer UI `8888`), Giphy-заглушка `8090`, API Gateway `8000`, веб-клиент HTTPS `8443` (`WEB_HTTPS_PORT`, HTTP `8080` редиректит на HTTPS).
+При старте контейнера `web` автоматически генерируется самоподписанный TLS 1.2/1.3 сертификат (для работы `https://` и `wss://`); при необходимости можно подмонтировать свой сертификат в `/etc/nginx/certs/tls.crt` и `/etc/nginx/certs/tls.key`, а для прямого TLS на `gateway` — задать `SSL_CERTFILE` и `SSL_KEYFILE`.
 Режим отказа Giphy: `POST http://localhost:8090/__admin/fail?enabled=true` (выключить: `enabled=false`).
 Если в `.env` задать `GIPHY_API_KEY`, сервис `gif` автоматически переключится с локальной заглушки `giphy-stub` на `https://api.giphy.com`.
 

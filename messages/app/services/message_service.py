@@ -220,7 +220,7 @@ class MessageService:
             raise AppError(ErrorCode.NOT_FOUND)
 
         content = await self.file_storage.download(key)
-        if not content:
+        if content is None:
             raise AppError(ErrorCode.NOT_FOUND)
 
         mime_type = (

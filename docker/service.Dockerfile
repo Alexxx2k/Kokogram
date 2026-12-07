@@ -25,6 +25,6 @@ USER kokogram
 EXPOSE 8000
 
 HEALTHCHECK --interval=5s --timeout=3s --start-period=10s --retries=10 \
-    CMD ["python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health')"]
+    CMD ["python", "-c", "import os, ssl, urllib.request; cert = os.getenv('SSL_CERTFILE') or os.getenv('SSL_CERT_PATH'); key = os.getenv('SSL_KEYFILE') or os.getenv('SSL_KEY_PATH'); scheme = 'https' if (cert and key) else 'http'; ctx = ssl._create_unverified_context() if scheme == 'https' else None; urllib.request.urlopen(f'{scheme}://127.0.0.1:8000/health', context=ctx)"]
 
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
+CMD ["python", "-c", "import os; cert = os.getenv('SSL_CERTFILE') or os.getenv('SSL_CERT_PATH'); key = os.getenv('SSL_KEYFILE') or os.getenv('SSL_KEY_PATH'); args = ['uvicorn', 'app.main:app', '--host', '0.0.0.0', '--port', '8000']; args += ['--ssl-certfile', cert, '--ssl-keyfile', key] if (cert and key) else []; os.execvp('uvicorn', args)"]
