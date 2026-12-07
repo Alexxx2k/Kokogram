@@ -3,7 +3,14 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 
 from kokogram_shared import AppError, ErrorCode
-from sqlalchemy.exc import IntegrityError, InterfaceError, OperationalError, TimeoutError
+from sqlalchemy import text
+from sqlalchemy.exc import (
+    IntegrityError,
+    InterfaceError,
+    OperationalError,
+    SQLAlchemyError,
+    TimeoutError,
+)
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from users.app.ports.transaction_hooks import Cleanup
@@ -37,6 +44,13 @@ class Database:
     def __init__(self, url: str) -> None:
         self.engine = create_async_engine(url, pool_pre_ping=True, hide_parameters=True)
         self.sessions = async_sessionmaker(self.engine, class_=AsyncSession, expire_on_commit=False)
+
+    async def check_health(self) -> None:
+        try:
+            async with self.engine.connect() as conn:
+                await conn.execute(text("SELECT 1"))
+        except (SQLAlchemyError, OSError) as exc:
+            raise AppError(ErrorCode.SERVICE_UNAVAILABLE) from exc
 
     async def close(self) -> None:
         await self.engine.dispose()

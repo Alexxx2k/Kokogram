@@ -69,3 +69,11 @@ class S3FileStorage:
         except (ClientError, BotoCoreError) as e:
             logger.error("s3_delete_failed", extra={"prefix": prefix, "error": str(e)})
             raise AppError(ErrorCode.SERVICE_UNAVAILABLE) from e
+
+    async def check_health(self) -> None:
+        try:
+            async with self._client() as s3:
+                await s3.head_bucket(Bucket=self.bucket)
+        except (ClientError, BotoCoreError, OSError) as e:
+            logger.error("s3_health_failed", extra={"error": str(e)})
+            raise AppError(ErrorCode.SERVICE_UNAVAILABLE) from e

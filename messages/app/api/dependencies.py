@@ -182,4 +182,5 @@ async def get_message_service(
         file_storage=file_storage,
         url_signer=url_signer,
         recent_cache=recent_cache,
+        default_page_limit=settings.DEFAULT_PAGE_LIMIT,
     )

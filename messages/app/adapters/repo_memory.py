@@ -92,6 +92,13 @@ class MemoryMessageRepository:
             return msg.model_copy(deep=True)
         return None
 
+    async def get_by_ids(self, message_ids: list[str]) -> dict[str, MessageDTO]:
+        return {
+            mid: self._messages[mid].model_copy(deep=True)
+            for mid in dict.fromkeys(message_ids)
+            if mid in self._messages
+        }
+
     async def get_history(
         self, chat_id: str, user_id: str, limit: int, before_cursor: str | None
     ) -> tuple[list[MessageDTO], str | None]:

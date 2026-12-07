@@ -39,6 +39,7 @@ class MessageService:
         file_storage: FileStorage,
         url_signer: UrlSigner,
         recent_cache: RecentMessagesCache,
+        default_page_limit: int = 30,
     ):
         self.repo = repo
         self.chats_client = chats_client
@@ -51,6 +52,7 @@ class MessageService:
         self.file_storage = file_storage
         self.url_signer = url_signer
         self.recent_cache = recent_cache
+        self.default_page_limit = default_page_limit
 
     def _get_recipient_ids(self, membership: MembershipDTO) -> list[str]:
         return [m.user_id for m in membership.members]
@@ -239,7 +241,7 @@ class MessageService:
             )
             raise AppError(ErrorCode.NOT_MEMBER)
 
-        if before is None and limit == 30:
+        if before is None and limit == self.default_page_limit:
             cached = await self.recent_cache.get(chat_id)
             if cached is not None:
                 logger.info("history_cache_hit", extra={"chat_id": chat_id})
@@ -255,8 +257,14 @@ class MessageService:
         else:
             messages, next_cursor = await self.repo.get_history(chat_id, user_id, limit, before)
 
+        reply_ids = list(
+            dict.fromkeys(m.reply_to_id for m in messages if m.is_reply and m.reply_to_id)
+        )
+        originals_by_id = await self.repo.get_by_ids(reply_ids) if reply_ids else {}
+
         for msg in messages:
-            await self._populate_reply_to(msg)
+            original_msg = originals_by_id.get(msg.reply_to_id) if msg.reply_to_id else None
+            self._apply_reply_to(msg, original_msg)
             await self._populate_status(msg, user_id, membership)
             await self._attach_attachment_urls(msg)
 
@@ -388,7 +396,7 @@ class MessageService:
                     path, extra={"preview": "true"}
                 )
 
-    async def _populate_reply_to(self, message: MessageDTO) -> None:
+    def _apply_reply_to(self, message: MessageDTO, original_msg: MessageDTO | None) -> None:
         if not message.is_reply:
             return
 
@@ -396,7 +404,6 @@ class MessageService:
             message.reply_to = ReplyToDTO(deleted=True)
             return
 
-        original_msg = await self.repo.get_by_id(message.reply_to_id)
         if not original_msg:
             logger.info(
                 "reply_to_deleted_message",
@@ -414,6 +421,17 @@ class MessageService:
                 text_preview=text_preview,
                 deleted=False,
             )
+
+    async def _populate_reply_to(self, message: MessageDTO) -> None:
+        if not message.is_reply:
+            return
+
+        if not message.reply_to_id:
+            self._apply_reply_to(message, None)
+            return
+
+        original_msg = await self.repo.get_by_id(message.reply_to_id)
+        self._apply_reply_to(message, original_msg)
 
     async def _populate_status(
         self, message: MessageDTO, current_user_id: str, membership: MembershipDTO

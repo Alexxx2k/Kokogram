@@ -1,10 +1,11 @@
+import asyncio
 from contextlib import asynccontextmanager
 
 import aio_pika
 import httpx
 import redis.asyncio as aioredis
 from fastapi import FastAPI
-from fastapi.responses import JSONResponse
+from kokogram_shared import AppError, ErrorCode
 from kokogram_shared.fastapi_handlers import register_error_handlers
 from kokogram_shared.fastapi_middleware import setup_observability
 from sqlalchemy import text
@@ -15,6 +16,8 @@ from messages.app.api.dependencies import engine, get_file_storage
 from messages.app.api.routes import router
 from messages.app.config import settings
 from messages.app.services.chat_cleanup_service import ChatCleanupService
+
+_HEALTH_TIMEOUT_SECONDS = 2.5
 
 
 @asynccontextmanager
@@ -56,16 +59,23 @@ setup_observability(app, service="messages")
 app.include_router(router)
 
 
-@app.get("/health", response_model=None)
-async def health() -> dict | JSONResponse:
+@app.get("/health")
+async def health() -> dict[str, str]:
     if settings.USE_MOCKS:
         return {"status": "ok"}
     try:
-        async with engine.connect() as conn:
-            await conn.execute(text("SELECT 1"))
-        await app.state.redis.ping()
-        if app.state.rabbit_conn.is_closed:
-            raise RuntimeError("RabbitMQ connection is closed")
+        async with asyncio.timeout(_HEALTH_TIMEOUT_SECONDS):
+            async with engine.connect() as conn:
+                await conn.execute(text("SELECT 1"))
+            await app.state.redis.ping()
+            rabbit_conn = getattr(app.state, "rabbit_conn", None)
+            if rabbit_conn is None or rabbit_conn.is_closed:
+                raise AppError(ErrorCode.SERVICE_UNAVAILABLE)
+            storage = get_file_storage()
+            if hasattr(storage, "check_health"):
+                await storage.check_health()
         return {"status": "ok"}
-    except Exception:
-        return JSONResponse(status_code=503, content={"status": "unhealthy"})
+    except AppError:
+        raise
+    except Exception as exc:
+        raise AppError(ErrorCode.SERVICE_UNAVAILABLE) from exc
